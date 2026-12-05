@@ -4,11 +4,30 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
 DEFAULT_DATA_DIR = Path.home() / ".gemini" / "config" / "arxiv-daily-data"
+DEFAULT_SIDECAR_PATH = (
+    Path.home() / ".gemini" / "config" / "sidecars" / "arxiv-daily-digest" / "sidecar.json"
+)
+DEFAULT_SKILL_SYMLINK = (
+    Path.home()
+    / ".gemini"
+    / "config"
+    / "plugins"
+    / "arxiv-daily"
+    / "skills"
+    / "arxiv-daily-digest"
+    / "SKILL.md"
+)
+
+_HHMM_RE = re.compile(r"^([01]?\d|2[0-3]):([0-5]\d)$")
+_VALID_ZOTERO_MODES = {"auto", "sqlite", "api", "disabled"}
+_VALID_FILTER_MODES = {"exclude", "include"}
+_VALID_MODELS = {"pro", "flash", ""}
 
 DEFAULT_CONFIG: dict[str, Any] = {
     "weights": {
@@ -21,11 +40,13 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "sqlite_path": "",  # empty = auto-detect local / WSL Windows zotero.sqlite
         "api_user_id": "",
         "api_key": "",
-        "included_collections": [],  # empty = all except excluded
+        "filter_mode": "exclude",  # "exclude" (blacklist) | "include" (whitelist)
+        "included_collections": [],
         "excluded_collections": [],
         "max_items": 150,
     },
     "arxiv": {
+        "preset_id": "cond-mat",  # "cond-mat" | "quant-ph" | "hep-astro" | "ai-ml" | "math" | "bio-chem" | "custom"
         "primary_categories": ["cond-mat.str-el"],
         "secondary_categories": [
             "cond-mat.mes-hall",
@@ -38,6 +59,11 @@ DEFAULT_CONFIG: dict[str, Any] = {
         ],
         "tier3_enabled": True,
         "tier3_sources": ["huggingface_daily", "alphaxiv_trending"],
+        "candidate_pool": {
+            "max_tier1": 75,
+            "max_tier2": 50,
+            "max_tier3": 18,
+        },
     },
     "output": {
         "language": "zh",
@@ -46,28 +72,272 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "max_tier1_papers": 12,
         "max_tier2_papers": 6,
         "max_tier3_papers": 3,
+        "qa_focus_hint": (
+            "重点讲解：\n"
+            "1. 核心科学问题、理论模型/方法框架与主要结论\n"
+            "2. 关键推导、实验或数值验证细节\n"
+            "3. 与我的研究背景（1a/1b/1c）的潜在联系或启发"
+        ),
+        "qa_presets": [
+            "总结这篇文章的核心问题、关键方法与主要结论",
+            "这篇文章与我当前研究有哪些可借鉴之处？",
+            "检查这篇文章的核心假设、近似条件与局限性",
+        ],
+    },
+    "automation": {
+        "default_model": "pro",  # "pro" | "flash" | "" (host default)
+        "schedule_time": "16:00",  # HH:MM
+        "timezone": "America/New_York",
+        "weekdays_only": False,
     },
 }
 
-DEFAULT_CURRENT_RESEARCH_MD = """# Current Research Focus (1c)
+DEFAULT_CURRENT_RESEARCH_MD = """# 当前研究方向 (1c)
 
-> Describe your active research projects, core models/methods, and topics you want
-> to down-weight. By default this section carries the highest weight in daily ranking.
+> 在这里描述你正在推进的课题、关注的核心问题、研究方法与希望降权的方向。
+> 每天生成 arXiv 摘要时，系统默认会赋予这里最高的参考权重。
+> 提示：在关键概念旁附上英文专业术语（如 *diffusion model*, *quantum spin liquid*）有助于提升本地词项预筛选的准确度。
 
-## Active Projects
-- (Add your ongoing research questions here)
+## 正在进行的课题
+- （在此填写你当前的研究课题与核心科学问题）
 
-## Key Models, Systems & Keywords
-- (e.g., strongly correlated electrons, quantum spin liquids, tensor networks, topological phases)
+## 重点关注的领域、模型与关键词
+- （在此填写领域关键词、理论模型、任务或材料/数据集，建议附英文术语）
 
-## Preferred Methods
-- (e.g., exact diagonalization, DMRG, quantum Monte Carlo, analytical field theory)
+## 偏好的理论 / 数值 / 实验方法
+- （在此填写你常用的方法、工具链或实验表征手段）
 
-## Topics to Down-weight (Negative Filters)
-- (e.g., purely applied device engineering or high-throughput screening)
+## 不感兴趣 / 希望降权的方向（负向过滤）
+- （在此填写希望减少推荐的子方向或应用类型）
 """
 
 DEFAULT_PUBLICATIONS: list[dict[str, Any]] = []
+
+
+def _clean_str_list(val: Any) -> list[str]:
+    if not isinstance(val, list):
+        return []
+    out: list[str] = []
+    seen: set[str] = set()
+    for item in val:
+        s = str(item or "").strip()
+        if s and s not in seen:
+            out.append(s)
+            seen.add(s)
+    return out
+
+
+def _clamp_int(val: Any, default: int, lo: int, hi: int) -> int:
+    try:
+        num = int(val)
+    except (TypeError, ValueError):
+        return default
+    return max(lo, min(hi, num))
+
+
+def _clamp_float(val: Any, default: float, lo: float, hi: float) -> float:
+    try:
+        num = float(val)
+    except (TypeError, ValueError):
+        return default
+    if num != num:  # NaN
+        return default
+    return max(lo, min(hi, num))
+
+
+def _normalize_hhmm(val: Any, default: str = "16:00") -> str:
+    s = str(val or "").strip()
+    m = _HHMM_RE.match(s)
+    if not m:
+        return default
+    return f"{int(m.group(1)):02d}:{int(m.group(2)):02d}"
+
+
+def _normalize_config(
+    raw_merged: dict[str, Any],
+    raw_user: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    cfg = _deep_merge(DEFAULT_CONFIG, raw_merged)
+    user = raw_user if isinstance(raw_user, dict) else {}
+
+    # Weights
+    w = cfg["weights"]
+    w["zotero_1a"] = _clamp_float(w.get("zotero_1a"), 0.25, 0.0, 1.0)
+    w["publications_1b"] = _clamp_float(w.get("publications_1b"), 0.25, 0.0, 1.0)
+    w["current_research_1c"] = _clamp_float(w.get("current_research_1c"), 0.50, 0.0, 1.0)
+
+    # Zotero
+    z = cfg["zotero"]
+    mode = str(z.get("mode", "auto")).strip().lower()
+    z["mode"] = mode if mode in _VALID_ZOTERO_MODES else "auto"
+    z["sqlite_path"] = str(z.get("sqlite_path") or "").strip()
+    z["api_user_id"] = str(z.get("api_user_id") or "").strip()
+    z["api_key"] = str(z.get("api_key") or "").strip()
+    z["included_collections"] = _clean_str_list(z.get("included_collections"))
+    z["excluded_collections"] = _clean_str_list(z.get("excluded_collections"))
+    z["max_items"] = _clamp_int(z.get("max_items"), 150, 10, 1000)
+
+    user_z = user.get("zotero") if isinstance(user.get("zotero"), dict) else {}
+    raw_fm = str(z.get("filter_mode") or "").strip().lower()
+    if "filter_mode" not in user_z and z["included_collections"] and not z["excluded_collections"]:
+        z["filter_mode"] = "include"
+    elif raw_fm in _VALID_FILTER_MODES:
+        z["filter_mode"] = raw_fm
+    else:
+        z["filter_mode"] = "exclude"
+
+    # arXiv
+    ax = cfg["arxiv"]
+    ax["preset_id"] = str(ax.get("preset_id") or "custom").strip() or "custom"
+    primary = _clean_str_list(ax.get("primary_categories"))
+    ax["primary_categories"] = primary if primary else ["cond-mat.str-el"]
+    ax["secondary_categories"] = _clean_str_list(ax.get("secondary_categories"))
+    ax["tier3_enabled"] = bool(ax.get("tier3_enabled", True))
+    ax["tier3_sources"] = _clean_str_list(ax.get("tier3_sources"))
+
+    pool = ax.get("candidate_pool") if isinstance(ax.get("candidate_pool"), dict) else {}
+    ax["candidate_pool"] = {
+        "max_tier1": _clamp_int(pool.get("max_tier1"), 75, 10, 300),
+        "max_tier2": _clamp_int(pool.get("max_tier2"), 50, 10, 300),
+        "max_tier3": _clamp_int(pool.get("max_tier3"), 18, 0, 50),
+    }
+
+    # Output
+    out = cfg["output"]
+    out["language"] = str(out.get("language") or "zh").strip() or "zh"
+    bmin = _clamp_int(out.get("briefing_words_min"), 200, 50, 1500)
+    bmax = _clamp_int(out.get("briefing_words_max"), 400, 50, 1500)
+    if bmax < bmin:
+        bmax = bmin
+    out["briefing_words_min"] = bmin
+    out["briefing_words_max"] = bmax
+    out["max_tier1_papers"] = _clamp_int(out.get("max_tier1_papers"), 12, 1, 30)
+    out["max_tier2_papers"] = _clamp_int(out.get("max_tier2_papers"), 6, 0, 20)
+    out["max_tier3_papers"] = _clamp_int(out.get("max_tier3_papers"), 3, 0, 10)
+    qa_hint = str(out.get("qa_focus_hint") or "").strip()
+    out["qa_focus_hint"] = qa_hint or DEFAULT_CONFIG["output"]["qa_focus_hint"]
+    qa_presets = _clean_str_list(out.get("qa_presets"))
+    out["qa_presets"] = qa_presets if qa_presets else list(DEFAULT_CONFIG["output"]["qa_presets"])
+
+    # Automation
+    auto = cfg["automation"]
+    dm = str(auto.get("default_model") if auto.get("default_model") is not None else "pro").strip().lower()
+    auto["default_model"] = dm if dm in _VALID_MODELS else "pro"
+    auto["schedule_time"] = _normalize_hhmm(auto.get("schedule_time"), "16:00")
+    tz = str(auto.get("timezone") or "").strip()
+    auto["timezone"] = tz or "America/New_York"
+    auto["weekdays_only"] = bool(auto.get("weekdays_only", False))
+
+    return cfg
+
+
+def build_cron_spec(schedule_time: str, timezone_name: str, weekdays_only: bool) -> str:
+    hhmm = _normalize_hhmm(schedule_time, "16:00")
+    hour_str, min_str = hhmm.split(":", 1)
+    tz = (timezone_name or "").strip() or "America/New_York"
+    dow = "1-5" if weekdays_only else "*"
+    return f"CRON_TZ={tz} {int(min_str)} {int(hour_str)} * * {dow}"
+
+
+def get_automation_status(sidecar_path: Path | None = None) -> dict[str, Any]:
+    target = sidecar_path or DEFAULT_SIDECAR_PATH
+    if not target.exists():
+        return {
+            "installed": False,
+            "sidecar_path": str(target),
+            "cron_expr": None,
+            "display_name": "Daily arXiv Research Digest",
+        }
+    try:
+        data = json.loads(target.read_text(encoding="utf-8"))
+        args = data.get("args") if isinstance(data.get("args"), list) else []
+        cron_expr = str(args[0]) if args else None
+        display_name = str(data.get("display_name") or "Daily arXiv Research Digest")
+        return {
+            "installed": True,
+            "sidecar_path": str(target),
+            "cron_expr": cron_expr,
+            "display_name": display_name,
+        }
+    except (OSError, json.JSONDecodeError):
+        return {
+            "installed": False,
+            "sidecar_path": str(target),
+            "cron_expr": None,
+            "display_name": "Daily arXiv Research Digest",
+        }
+
+
+def sync_automation_sidecar(
+    automation_cfg: dict[str, Any],
+    *,
+    plugin_root: Path,
+    sidecar_path: Path | None = None,
+) -> dict[str, Any]:
+    target = sidecar_path or DEFAULT_SIDECAR_PATH
+    target.parent.mkdir(parents=True, exist_ok=True)
+
+    schedule_time = _normalize_hhmm(automation_cfg.get("schedule_time"), "16:00")
+    tz_name = str(automation_cfg.get("timezone") or "America/New_York").strip() or "America/New_York"
+    weekdays_only = bool(automation_cfg.get("weekdays_only", False))
+    cron_spec = build_cron_spec(schedule_time, tz_name, weekdays_only)
+
+    skill_path = (
+        DEFAULT_SKILL_SYMLINK
+        if DEFAULT_SKILL_SYMLINK.exists()
+        else (plugin_root / "skills" / "arxiv-daily-digest" / "SKILL.md")
+    )
+
+    prompt = (
+        f"Read the skill at {skill_path} and execute Mode 1 (Generate Daily Digest): "
+        "(1) Call check_arxiv_updates(force=false) on the arxiv-daily_reader MCP server first; "
+        "if has_updates is false, report briefly that arXiv has no new announcements today and exit "
+        "without writing a duplicate digest. "
+        "(2) Otherwise call fetch_daily_candidates(force=false) to retrieve the user's weighted 1a "
+        "(Zotero), 1b (past publications), and 1c (current research) profile, output preferences, "
+        "plus Tier 1, Tier 2, and Tier 3 candidates. "
+        "(3) Synthesize an executive briefing and curated Tier 1/2/3 paper recommendations following "
+        "profile.output_preferences with TLDR, relevance_score, relevance_stars, and explicit "
+        "1a/1b/1c attribution breakdowns. "
+        "(4) Persist via save_daily_digest(digest=..., mark_seen=true) and call "
+        "open_arxiv_daily(date=...) so the digest is ready in the arXiv Daily reader."
+    )
+
+    cadence_label = "Mon-Fri" if weekdays_only else "Every day"
+    sidecar_data = {
+        "builtin": "schedule",
+        "args": [
+            cron_spec,
+            "agentapi",
+            "new-conversation",
+            "--",
+            prompt,
+        ],
+        "restart_policy": "always",
+        "display_name": "Daily arXiv Research Digest",
+        "description": (
+            f"{cadence_label} at {schedule_time} ({tz_name}), checks whether arXiv has new "
+            "announcements and generates a personalized 3-tier digest weighted by Zotero (1a), "
+            "past publications (1b), and current research (1c)."
+        ),
+        "agent_permissions": {
+            "access_grants": [
+                f"read_file({skill_path})",
+                "mcp(arxiv-daily_reader/check_arxiv_updates)",
+                "mcp(arxiv-daily_reader/fetch_daily_candidates)",
+                "mcp(arxiv-daily_reader/save_daily_digest)",
+                "mcp(arxiv-daily_reader/open_arxiv_daily)",
+                "mcp(arxiv-daily_reader/get_research_profile)",
+                "mcp(arxiv-daily_reader/fetch_paper_details)",
+            ]
+        },
+    }
+
+    tmp = target.with_suffix(target.suffix + ".tmp")
+    tmp.write_text(json.dumps(sidecar_data, ensure_ascii=False, indent=2), encoding="utf-8")
+    tmp.replace(target)
+
+    return get_automation_status(target)
 
 
 def get_data_dir(custom_dir: str | None = None) -> Path:
@@ -140,12 +410,14 @@ class Storage:
 
     def get_config(self) -> dict[str, Any]:
         raw = self._read_json(self.config_path, {})
-        return _deep_merge(DEFAULT_CONFIG, raw if isinstance(raw, dict) else {})
+        raw_user = raw if isinstance(raw, dict) else {}
+        return _normalize_config(raw_user, raw_user=raw_user)
 
     def save_config(self, config: dict[str, Any]) -> dict[str, Any]:
-        merged = _deep_merge(self.get_config(), config)
-        self._write_json(self.config_path, merged)
-        return merged
+        merged = _deep_merge(self.get_config(), config if isinstance(config, dict) else {})
+        normalized = _normalize_config(merged, raw_user=merged)
+        self._write_json(self.config_path, normalized)
+        return normalized
 
     def get_publications(self) -> list[dict[str, Any]]:
         data = self._read_json(self.publications_path, [])
@@ -223,6 +495,20 @@ class Storage:
                     seen_set.add(aid)
             # Keep most recent 4000 IDs to bound file size
             state["seen_arxiv_ids"] = existing[-4000:]
+        self._write_json(self.state_path, state)
+        return state
+
+    def reset_state(
+        self,
+        *,
+        clear_seen_ids: bool = True,
+        clear_last_announcement: bool = True,
+    ) -> dict[str, Any]:
+        state = self.get_state()
+        if clear_seen_ids:
+            state["seen_arxiv_ids"] = []
+        if clear_last_announcement:
+            state["last_announcement_date"] = None
         self._write_json(self.state_path, state)
         return state
 

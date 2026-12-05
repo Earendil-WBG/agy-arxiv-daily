@@ -1,13 +1,13 @@
 # AGENTS.md
 
-This file provides guidance for AI coding agents working in the `arxiv-daily` repository.
+This file provides guidance for AI coding agents working in the `agy-arxiv-daily` repository (Antigravity plugin ID: `arxiv-daily`).
 
 ## 1. Project Overview & Layout
 
-`arxiv-daily` is a local-first Antigravity Plugin, MCP App, and scheduled automation system for personalized daily arXiv digests weighted by `1a` (Zotero library), `1b` (past publications), and `1c` (current research). It runs locally without requiring external LLM API keys.
+`agy-arxiv-daily` (plugin ID `arxiv-daily`) is a local-first Antigravity Plugin, MCP App, and scheduled automation system for personalized daily arXiv digests weighted by `1a` (Zotero library), `1b` (past publications), and `1c` (current research). It runs locally without requiring external LLM API keys.
 
 ```text
-arxiv-daily/
+agy-arxiv-daily/
 ├── plugin.json                        # Antigravity plugin manifest (arxiv-daily, v0.1.0)
 ├── mcp_config.json                    # Stdio MCP server "reader" (exposed as arxiv-daily_reader)
 ├── bin/arxiv-daily-server             # Launcher preferring server/.venv/bin/python, fallback uv run
@@ -28,7 +28,11 @@ arxiv-daily/
 │   ├── pyproject.toml
 │   └── uv.lock
 └── ui/                                # React 19 + TypeScript + Vite single-file MCP App
-    ├── src/App.tsx                    # Main UI, MCP App SDK integration, Digest/Bookmarks/Profile tabs
+    ├── src/App.tsx                    # Main UI, MCP App SDK integration, Digest/Bookmarks/Profile/Settings tabs
+    ├── src/types.ts                   # Shared TypeScript interfaces for digests, profile & config
+    ├── src/presets.ts                 # Multi-discipline presets, arXiv categories & export sanitizer
+    ├── src/components/ProfileTab.tsx  # 1a/1b/1c research profile & Zotero collection scope
+    ├── src/components/SettingsTab.tsx # Feeds, output/Q&A, Zotero connection, automation & state controls
     ├── src/main.tsx
     ├── src/styles.css
     ├── index.html
@@ -70,7 +74,7 @@ arxiv-daily/
 
 - **UI Resource**: `ui://arxiv-daily/app.html` (`mime_type="text/html;profile=mcp-app"`, `permissions: {"clipboardWrite": {}}`).
 - **Entrypoint Tool**:
-  - `open_arxiv_daily(date?)` — Registered with `PANE_META` (`aux_pane` and `global` entrypoints); returns `structured_content` (`dates`, `active_date`, `digest`, `bookmarks`, `server_capabilities`, `profile_summary`).
+  - `open_arxiv_daily(date?)` — Registered with `PANE_META` (`aux_pane` and `global` entrypoints); returns `structured_content` (`dates`, `active_date`, `digest`, `bookmarks`, `config`, `server_capabilities`, `profile_summary`).
 - **App-Only Tools** (`APP_ONLY_META`: `{"ui": {"visibility": ["app"]}}`, invoked from `ui/src/App.tsx` via `app.callServerTool`):
   - `app_get_digest`
   - `app_get_profile`
@@ -79,6 +83,8 @@ arxiv-daily/
   - `app_toggle_interaction`
   - `app_start_new_chat`
   - `app_copy_to_clipboard`
+  - `app_reset_state`
+  - `app_sync_automation`
 - **Model Tools** (used by interactive chat agents and scheduled automation):
   - `check_arxiv_updates`
   - `fetch_daily_candidates`
@@ -91,7 +97,7 @@ arxiv-daily/
 Any change to digest, paper, attribution, or profile fields must be kept synchronized across all five places:
 1. `server/storage.py` — defaults (`DEFAULT_CONFIG`, `DEFAULT_CURRENT_RESEARCH_MD`), normalization, and persistence.
 2. `server/arxiv_daily_server.py` — tool arguments and returned `structured_content` / JSON payloads.
-3. `ui/src/App.tsx` — TypeScript interfaces (`DigestData`, `DigestPaper`, `AttributionDetail`, `ProfileConfig`, `ProfilePayload`, `InitialPayload`).
+3. `ui/src/types.ts` & `ui/src/App.tsx` — TypeScript interfaces (`DigestData`, `DigestPaper`, `AttributionDetail`, `ProfileConfig`, `ProfilePayload`, `InitialPayload`).
 4. `skills/arxiv-daily-digest/SKILL.md` — expected JSON schema for Mode 1 digest generation.
 5. `examples/sidecar.template.json` — if adding or renaming model tools used by scheduled runs, update `agent_permissions.access_grants`.
 

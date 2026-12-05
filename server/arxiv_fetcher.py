@@ -28,6 +28,7 @@ ATOM_NS = {
 ARXIV_ID_RE = re.compile(r"(\d{4}\.\d{4,5})(?:v\d+)?")
 TAG_STRIP_RE = re.compile(r"<[^>]+>")
 TOKEN_RE = re.compile(r"[a-zA-Z][a-zA-Z0-9\-]{2,}")
+CJK_RE = re.compile(r"[\u4e00-\u9fff]{2,}")
 
 STOPWORDS = {
     "the", "and", "for", "with", "that", "this", "from", "are", "was", "were",
@@ -277,11 +278,17 @@ def check_arxiv_updates(
 
 
 def _tokenize(text: str) -> list[str]:
-    return [
+    if not text:
+        return []
+    tokens = [
         t.lower()
-        for t in TOKEN_RE.findall(text or "")
+        for t in TOKEN_RE.findall(text)
         if t.lower() not in STOPWORDS
     ]
+    for seg in CJK_RE.findall(text):
+        for i in range(len(seg) - 1):
+            tokens.append(seg[i : i + 2])
+    return tokens
 
 
 def _build_profile_term_weights(
@@ -349,82 +356,96 @@ def _lexical_score(paper: dict[str, Any], term_weights: Counter[str]) -> float:
     return round(score, 4)
 
 
-def _fetch_tier3_candidates(client: httpx.Client, max_items: int = 20) -> list[dict[str, Any]]:
+def _fetch_tier3_candidates(
+    client: httpx.Client,
+    max_items: int = 20,
+    sources: list[str] | None = None,
+) -> list[dict[str, Any]]:
     """Fetch cross-field high-signal landmark/trending papers from external feeds."""
+    enabled_sources = (
+        {str(s).strip() for s in sources if str(s).strip()}
+        if sources is not None
+        else {"huggingface_daily", "alphaxiv_trending"}
+    )
+    if not enabled_sources:
+        return []
+
     candidates: list[dict[str, Any]] = []
     seen: set[str] = set()
 
     # 1. HuggingFace Daily Papers (curated + community upvoted)
-    try:
-        resp = client.get("https://huggingface.co/api/daily_papers", timeout=15.0)
-        if resp.status_code == 200:
-            data = resp.json()
-            if isinstance(data, list):
-                for entry in data:
-                    paper = entry.get("paper") or {}
-                    arxiv_id = _extract_id(str(paper.get("id") or ""))
+    if "huggingface_daily" in enabled_sources:
+        try:
+            resp = client.get("https://huggingface.co/api/daily_papers", timeout=15.0)
+            if resp.status_code == 200:
+                data = resp.json()
+                if isinstance(data, list):
+                    for entry in data:
+                        paper = entry.get("paper") or {}
+                        arxiv_id = _extract_id(str(paper.get("id") or ""))
+                        if not arxiv_id or arxiv_id in seen:
+                            continue
+                        seen.add(arxiv_id)
+                        upvotes = int(paper.get("upvotes") or 0)
+                        title = _clean_text(paper.get("title") or entry.get("title"))
+                        abstract = _clean_text(paper.get("summary") or entry.get("summary"))
+                        authors = [
+                            a.get("name", "")
+                            for a in (paper.get("authors") or [])[:6]
+                            if isinstance(a, dict) and a.get("name")
+                        ]
+                        candidates.append(
+                            {
+                                "arxiv_id": arxiv_id,
+                                "title": title,
+                                "abstract": abstract[:700],
+                                "authors": authors,
+                                "categories": ["cross-field / AI-ML"],
+                                "primary_category": "cs.AI/ML",
+                                "signal_source": "HuggingFace Daily Papers",
+                                "upvotes": upvotes,
+                                "arxiv_url": f"https://arxiv.org/abs/{arxiv_id}",
+                                "pdf_url": f"https://arxiv.org/pdf/{arxiv_id}",
+                            }
+                        )
+        except Exception:
+            pass
+
+    # 2. AlphaXiv trending / hot papers (best-effort)
+    if "alphaxiv_trending" in enabled_sources:
+        try:
+            resp = client.get(
+                "https://api.alphaxiv.org/papers/v3/feed",
+                params={"sort": "Hot", "pageSize": 15},
+                timeout=12.0,
+            )
+            if resp.status_code == 200:
+                payload = resp.json()
+                items = payload.get("papers") if isinstance(payload, dict) else (payload if isinstance(payload, list) else [])
+                for entry in items or []:
+                    if not isinstance(entry, dict):
+                        continue
+                    arxiv_id = _extract_id(str(entry.get("universal_paper_id") or entry.get("id") or ""))
                     if not arxiv_id or arxiv_id in seen:
                         continue
                     seen.add(arxiv_id)
-                    upvotes = int(paper.get("upvotes") or 0)
-                    title = _clean_text(paper.get("title") or entry.get("title"))
-                    abstract = _clean_text(paper.get("summary") or entry.get("summary"))
-                    authors = [
-                        a.get("name", "")
-                        for a in (paper.get("authors") or [])[:6]
-                        if isinstance(a, dict) and a.get("name")
-                    ]
+                    votes = int(entry.get("metrics", {}).get("public_total_votes", 0) or entry.get("upvotes", 0) or 0)
                     candidates.append(
                         {
                             "arxiv_id": arxiv_id,
-                            "title": title,
-                            "abstract": abstract[:700],
-                            "authors": authors,
-                            "categories": ["cross-field / AI-ML"],
-                            "primary_category": "cs.AI/ML",
-                            "signal_source": "HuggingFace Daily Papers",
-                            "upvotes": upvotes,
+                            "title": _clean_text(entry.get("title")),
+                            "abstract": _clean_text(entry.get("abstract") or entry.get("summary"))[:700],
+                            "authors": [str(a) for a in (entry.get("authors") or [])[:6]],
+                            "categories": entry.get("topics") or ["cross-field"],
+                            "primary_category": (entry.get("topics") or ["cross-field"])[0],
+                            "signal_source": "alphaXiv Hot",
+                            "upvotes": votes,
                             "arxiv_url": f"https://arxiv.org/abs/{arxiv_id}",
                             "pdf_url": f"https://arxiv.org/pdf/{arxiv_id}",
                         }
                     )
-    except Exception:
-        pass
-
-    # 2. AlphaXiv trending / hot papers (best-effort)
-    try:
-        resp = client.get(
-            "https://api.alphaxiv.org/papers/v3/feed",
-            params={"sort": "Hot", "pageSize": 15},
-            timeout=12.0,
-        )
-        if resp.status_code == 200:
-            payload = resp.json()
-            items = payload.get("papers") if isinstance(payload, dict) else (payload if isinstance(payload, list) else [])
-            for entry in items or []:
-                if not isinstance(entry, dict):
-                    continue
-                arxiv_id = _extract_id(str(entry.get("universal_paper_id") or entry.get("id") or ""))
-                if not arxiv_id or arxiv_id in seen:
-                    continue
-                seen.add(arxiv_id)
-                votes = int(entry.get("metrics", {}).get("public_total_votes", 0) or entry.get("upvotes", 0) or 0)
-                candidates.append(
-                    {
-                        "arxiv_id": arxiv_id,
-                        "title": _clean_text(entry.get("title")),
-                        "abstract": _clean_text(entry.get("abstract") or entry.get("summary"))[:700],
-                        "authors": [str(a) for a in (entry.get("authors") or [])[:6]],
-                        "categories": entry.get("topics") or ["cross-field"],
-                        "primary_category": (entry.get("topics") or ["cross-field"])[0],
-                        "signal_source": "alphaXiv Hot",
-                        "upvotes": votes,
-                        "arxiv_url": f"https://arxiv.org/abs/{arxiv_id}",
-                        "pdf_url": f"https://arxiv.org/pdf/{arxiv_id}",
-                    }
-                )
-    except Exception:
-        pass
+        except Exception:
+            pass
 
     candidates.sort(key=lambda x: x.get("upvotes", 0), reverse=True)
     return candidates[:max_items]
@@ -516,8 +537,14 @@ def fetch_daily_candidates(
 
         # Tier 3 external high-signal cross-field papers
         tier3_list: list[dict[str, Any]] = []
-        if tier3_enabled:
-            raw_t3 = _fetch_tier3_candidates(client, max_items=max_tier3 + 10)
+        if tier3_enabled and max_tier3 > 0:
+            raw_sources = arxiv_cfg.get("tier3_sources")
+            sources_arg = list(raw_sources) if isinstance(raw_sources, list) else None
+            raw_t3 = _fetch_tier3_candidates(
+                client,
+                max_items=max_tier3 + 10,
+                sources=sources_arg,
+            )
             for p in raw_t3:
                 aid = p["arxiv_id"]
                 if aid in tier1_map or aid in tier2_map:

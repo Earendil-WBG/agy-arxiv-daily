@@ -2,18 +2,26 @@
 
 from __future__ import annotations
 
+import json
 import sqlite3
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import MagicMock
 
 SERVER_DIR = Path(__file__).resolve().parent.parent
 if str(SERVER_DIR) not in sys.path:
     sys.path.insert(0, str(SERVER_DIR))
 
-from arxiv_fetcher import _build_profile_term_weights, _lexical_score, _parse_atom_feed, _parse_rss_feed  # noqa: E402
-from storage import Storage  # noqa: E402
+from arxiv_fetcher import (  # noqa: E402
+    _build_profile_term_weights,
+    _fetch_tier3_candidates,
+    _lexical_score,
+    _parse_atom_feed,
+    _parse_rss_feed,
+)
+from storage import Storage, get_automation_status, sync_automation_sidecar  # noqa: E402
 from zotero_reader import read_zotero_library  # noqa: E402
 
 
@@ -65,6 +73,81 @@ class TestStorage(unittest.TestCase):
             assert reloaded is not None
             self.assertTrue(reloaded["tiers"]["tier1"][0]["bookmarked"])
             self.assertEqual(reloaded["tiers"]["tier1"][0]["feedback"], "up")
+
+    def test_config_normalization_and_reset_state(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            st = Storage(tmp)
+            saved = st.save_config(
+                {
+                    "zotero": {"max_items": 99999, "filter_mode": "invalid_mode"},
+                    "arxiv": {
+                        "primary_categories": [],
+                        "candidate_pool": {"max_tier1": 5000, "max_tier2": 2, "max_tier3": -3},
+                    },
+                    "output": {
+                        "briefing_words_min": 500,
+                        "briefing_words_max": 100,
+                        "max_tier1_papers": 99,
+                    },
+                    "automation": {
+                        "schedule_time": "bad-time",
+                        "default_model": "unknown-model",
+                    },
+                }
+            )
+            self.assertEqual(saved["zotero"]["max_items"], 1000)
+            self.assertEqual(saved["zotero"]["filter_mode"], "exclude")
+            self.assertEqual(saved["arxiv"]["primary_categories"], ["cond-mat.str-el"])
+            self.assertEqual(saved["arxiv"]["candidate_pool"]["max_tier1"], 300)
+            self.assertEqual(saved["arxiv"]["candidate_pool"]["max_tier2"], 10)
+            self.assertEqual(saved["arxiv"]["candidate_pool"]["max_tier3"], 0)
+            self.assertEqual(saved["output"]["briefing_words_min"], 500)
+            self.assertEqual(saved["output"]["briefing_words_max"], 500)
+            self.assertEqual(saved["output"]["max_tier1_papers"], 30)
+            self.assertEqual(saved["automation"]["schedule_time"], "16:00")
+            self.assertEqual(saved["automation"]["default_model"], "pro")
+
+            st.update_state(announcement_date="2026-12-04", new_seen_ids=["2612.00001", "2612.00002"])
+            after_lock = st.reset_state(clear_seen_ids=False, clear_last_announcement=True)
+            self.assertIsNone(after_lock["last_announcement_date"])
+            self.assertEqual(len(after_lock["seen_arxiv_ids"]), 2)
+
+            after_full = st.reset_state(clear_seen_ids=True, clear_last_announcement=True)
+            self.assertIsNone(after_full["last_announcement_date"])
+            self.assertEqual(after_full["seen_arxiv_ids"], [])
+
+    def test_sync_automation_sidecar(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            sidecar_path = Path(tmp) / "sidecar.json"
+            status_before = get_automation_status(sidecar_path)
+            self.assertFalse(status_before["installed"])
+
+            status_daily = sync_automation_sidecar(
+                {
+                    "schedule_time": "08:30",
+                    "timezone": "Asia/Shanghai",
+                    "weekdays_only": False,
+                },
+                plugin_root=SERVER_DIR.parent,
+                sidecar_path=sidecar_path,
+            )
+            self.assertTrue(status_daily["installed"])
+            self.assertEqual(status_daily["cron_expr"], "CRON_TZ=Asia/Shanghai 30 8 * * *")
+
+            status_weekdays = sync_automation_sidecar(
+                {
+                    "schedule_time": "20:05",
+                    "timezone": "America/New_York",
+                    "weekdays_only": True,
+                },
+                plugin_root=SERVER_DIR.parent,
+                sidecar_path=sidecar_path,
+            )
+            self.assertTrue(status_weekdays["installed"])
+            self.assertEqual(status_weekdays["cron_expr"], "CRON_TZ=America/New_York 5 20 * * 1-5")
+            raw_json = json.loads(sidecar_path.read_text(encoding="utf-8"))
+            self.assertEqual(raw_json["builtin"], "schedule")
+            self.assertEqual(raw_json["restart_policy"], "always")
 
 
 class TestZoteroReader(unittest.TestCase):
@@ -128,6 +211,65 @@ class TestZoteroReader(unittest.TestCase):
             self.assertEqual(res["items"][0]["arxiv_id"], "2612.12345")
             self.assertEqual(res["items"][0]["authors"], ["Jane Doe"])
 
+    def test_zotero_include_vs_exclude_filter_mode(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = Path(tmp) / "zotero.sqlite"
+            conn = sqlite3.connect(db_path)
+            conn.executescript(
+                """
+                CREATE TABLE itemTypes (itemTypeID INTEGER PRIMARY KEY, typeName TEXT);
+                CREATE TABLE items (itemID INTEGER PRIMARY KEY, itemTypeID INTEGER, key TEXT, dateAdded TEXT, dateModified TEXT);
+                CREATE TABLE deletedItems (itemID INTEGER PRIMARY KEY);
+                CREATE TABLE fields (fieldID INTEGER PRIMARY KEY, fieldName TEXT);
+                CREATE TABLE itemDataValues (valueID INTEGER PRIMARY KEY, value TEXT);
+                CREATE TABLE itemData (itemID INTEGER, fieldID INTEGER, valueID INTEGER);
+                CREATE TABLE collections (collectionID INTEGER PRIMARY KEY, collectionName TEXT, parentCollectionID INTEGER);
+                CREATE TABLE collectionItems (collectionID INTEGER, itemID INTEGER);
+                CREATE TABLE tags (tagID INTEGER PRIMARY KEY, name TEXT);
+                CREATE TABLE itemTags (itemID INTEGER, tagID INTEGER);
+                CREATE TABLE creators (creatorID INTEGER PRIMARY KEY, firstName TEXT, lastName TEXT);
+                CREATE TABLE itemCreators (itemID INTEGER, creatorID INTEGER, orderIndex INTEGER);
+
+                INSERT INTO itemTypes VALUES (1, 'journalArticle');
+                INSERT INTO items VALUES
+                  (10, 1, 'KEY1', '2026-12-01 10:00:00', '2026-12-01 10:00:00'),
+                  (11, 1, 'KEY2', '2026-12-02 10:00:00', '2026-12-02 10:00:00');
+                INSERT INTO fields VALUES (1, 'title');
+                INSERT INTO itemDataValues VALUES (1, 'Paper In Physics'), (2, 'Paper In Music');
+                INSERT INTO itemData VALUES (10, 1, 1), (11, 1, 2);
+                INSERT INTO collections VALUES (1, 'Physics', NULL), (2, 'Music', NULL);
+                INSERT INTO collectionItems VALUES (1, 10), (2, 11);
+                """
+            )
+            conn.commit()
+            conn.close()
+
+            inc_res = read_zotero_library(
+                {
+                    "mode": "sqlite",
+                    "sqlite_path": str(db_path),
+                    "filter_mode": "include",
+                    "included_collections": ["Physics"],
+                    "excluded_collections": ["Physics"],  # ignored in include mode
+                    "max_items": 50,
+                }
+            )
+            self.assertTrue(inc_res["ok"])
+            self.assertEqual([it["title"] for it in inc_res["items"]], ["Paper In Physics"])
+
+            exc_res = read_zotero_library(
+                {
+                    "mode": "sqlite",
+                    "sqlite_path": str(db_path),
+                    "filter_mode": "exclude",
+                    "included_collections": ["Music"],  # ignored in exclude mode
+                    "excluded_collections": ["Music"],
+                    "max_items": 50,
+                }
+            )
+            self.assertTrue(exc_res["ok"])
+            self.assertEqual([it["title"] for it in exc_res["items"]], ["Paper In Physics"])
+
 
 class TestArxivParsers(unittest.TestCase):
     def test_parse_rss_and_lexical_scoring(self) -> None:
@@ -174,6 +316,12 @@ class TestArxivParsers(unittest.TestCase):
         papers = _parse_atom_feed(sample_atom)
         self.assertEqual(len(papers), 1)
         self.assertEqual(papers[0]["arxiv_id"], "2612.08888")
+
+    def test_tier3_empty_sources_skips_fetch(self) -> None:
+        mock_client = MagicMock()
+        res = _fetch_tier3_candidates(mock_client, max_items=10, sources=[])
+        self.assertEqual(res, [])
+        mock_client.get.assert_not_called()
 
 
 if __name__ == "__main__":

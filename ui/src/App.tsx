@@ -4,140 +4,22 @@ import {
   applyDocumentTheme,
   applyHostStyleVariables,
 } from '@modelcontextprotocol/ext-apps';
-
-// ---------------------------------------------------------------------------
-// Data Types
-// ---------------------------------------------------------------------------
-
-interface AttributionDetail {
-  zotero_1a_score?: number;
-  zotero_1a_reason?: string;
-  publications_1b_score?: number;
-  publications_1b_reason?: string;
-  current_research_1c_score?: number;
-  current_research_1c_reason?: string;
-  landmark_reason?: string;
-  summary?: string;
-}
-
-interface DigestPaper {
-  arxiv_id: string;
-  title: string;
-  authors?: string[];
-  primary_category?: string;
-  categories?: string[];
-  tldr: string;
-  relevance_score?: number; // 0-100
-  relevance_stars?: number; // 1-5
-  attribution?: AttributionDetail;
-  abstract?: string;
-  arxiv_url?: string;
-  pdf_url?: string;
-  signal_source?: string;
-  upvotes?: number;
-  bookmarked?: boolean;
-  feedback?: 'up' | 'down' | null;
-  digest_date?: string;
-  tier?: string;
-}
-
-interface DigestData {
-  date: string;
-  announcement_date?: string;
-  generated_at?: string;
-  briefing?: string;
-  tiers?: {
-    tier1?: DigestPaper[];
-    tier2?: DigestPaper[];
-    tier3?: DigestPaper[];
-  };
-  stats?: {
-    tier1_count?: number;
-    tier2_count?: number;
-    tier3_count?: number;
-    scanned_total?: number;
-  };
-}
-
-interface PublicationItem {
-  id?: string;
-  title: string;
-  year: string;
-  venue: string;
-  arxiv_id: string;
-  abstract: string;
-  keywords: string[];
-}
-
-interface ZoteroCollection {
-  id: string | number;
-  name: string;
-  count: number;
-}
-
-interface ZoteroPreview {
-  ok: boolean;
-  source: string;
-  path?: string;
-  error?: string;
-  total_literature_count?: number;
-  returned_count?: number;
-  collections?: ZoteroCollection[];
-  items?: Array<{
-    title: string;
-    date?: string;
-    collections?: string[];
-    type?: string;
-  }>;
-}
-
-interface ProfileConfig {
-  weights: {
-    zotero_1a: number;
-    publications_1b: number;
-    current_research_1c: number;
-  };
-  zotero: {
-    mode: string;
-    sqlite_path: string;
-    api_user_id: string;
-    api_key: string;
-    included_collections: string[];
-    excluded_collections: string[];
-    max_items: number;
-  };
-  arxiv: {
-    primary_categories: string[];
-    secondary_categories: string[];
-    tier3_enabled: boolean;
-  };
-}
-
-interface ProfilePayload {
-  config: ProfileConfig;
-  publications: PublicationItem[];
-  current_research: string;
-  state?: {
-    last_announcement_date?: string | null;
-    last_run_at?: string | null;
-    seen_count?: number;
-  };
-  zotero_preview?: ZoteroPreview;
-  data_dir?: string;
-}
-
-interface InitialPayload {
-  dates?: string[];
-  active_date?: string | null;
-  digest?: DigestData | null;
-  bookmarks?: DigestPaper[];
-  server_capabilities?: {
-    can_create_conversation?: boolean;
-  };
-}
-
-type TabKey = 'digest' | 'bookmarks' | 'profile';
-type TierFilter = 'all' | 'tier1' | 'tier2' | 'tier3';
+import { ProfileTab } from './components/ProfileTab';
+import { SettingsTab } from './components/SettingsTab';
+import { DISCIPLINE_PRESETS, formatCategoriesLabel } from './presets';
+import type {
+  AutomationStatus,
+  DigestData,
+  DigestPaper,
+  InitialPayload,
+  ProfileConfig,
+  ProfilePayload,
+  ProfileStateInfo,
+  PublicationItem,
+  TabKey,
+  TierFilter,
+  ZoteroPreview,
+} from './types';
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -158,13 +40,19 @@ function clampPct(val?: number): number {
   return Math.max(0, Math.min(100, Math.round(val)));
 }
 
-function buildAskPrompt(paper: DigestPaper, customQuestion?: string): string {
+function buildAskPrompt(
+  paper: DigestPaper,
+  customQuestion?: string,
+  qaFocusHint?: string,
+): string {
   const url = paper.arxiv_url || `https://arxiv.org/abs/${paper.arxiv_id}`;
   const header = `请帮我深入解读这篇论文：《${paper.title}》(arXiv:${paper.arxiv_id}, ${url})。\n必要时请调用 fetch_paper_details 读取它的详细正文。`;
   if (customQuestion && customQuestion.trim()) {
     return `${header}\n\n我的具体问题是：${customQuestion.trim()}`;
   }
-  return `${header}\n\n请重点讲解：\n1. 核心物理图像、模型哈密顿量与主要结论\n2. 关键解析或数值方法\n3. 与我的研究背景（1a/1b/1c）的潜在联系或启发`;
+  const focus =
+    qaFocusHint?.trim() || DISCIPLINE_PRESETS[0].qa_focus_hint;
+  return `${header}\n\n请${focus.startsWith('重点') ? '' : '重点分析：\n'}${focus}`;
 }
 
 // ---------------------------------------------------------------------------
@@ -185,6 +73,7 @@ export function AppView() {
   const [activeDate, setActiveDate] = useState<string | null>(null);
   const [digest, setDigest] = useState<DigestData | null>(null);
   const [bookmarks, setBookmarks] = useState<DigestPaper[]>([]);
+  const [initialConfig, setInitialConfig] = useState<ProfileConfig | null>(null);
   const [loadingDigest, setLoadingDigest] = useState(false);
 
   // Filters & card states
@@ -193,7 +82,7 @@ export function AppView() {
   const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>({});
   const [questionDrafts, setQuestionDrafts] = useState<Record<string, string>>({});
 
-  // Profile tab state
+  // Profile & Settings state
   const [profile, setProfile] = useState<ProfilePayload | null>(null);
   const [loadingProfile, setLoadingProfile] = useState(false);
   const [savingProfile, setSavingProfile] = useState(false);
@@ -201,6 +90,8 @@ export function AppView() {
   // Toast notification
   const [toast, setToast] = useState<string | null>(null);
   const toastTimerRef = useRef<number | null>(null);
+
+  const activeConfig = profile?.config ?? initialConfig;
 
   const showToast = useCallback((msg: string) => {
     setToast(msg);
@@ -214,6 +105,7 @@ export function AppView() {
     if (payload.active_date !== undefined) setActiveDate(payload.active_date);
     if (payload.digest !== undefined) setDigest(payload.digest);
     if (Array.isArray(payload.bookmarks)) setBookmarks(payload.bookmarks);
+    if (payload.config) setInitialConfig(payload.config);
     if (payload.server_capabilities?.can_create_conversation !== undefined) {
       setServerCanCreateChat(Boolean(payload.server_capabilities.can_create_conversation));
     }
@@ -302,11 +194,14 @@ export function AppView() {
     setLoadingProfile(true);
     const data = await callTool<ProfilePayload>('app_get_profile', {});
     setLoadingProfile(false);
-    if (data) setProfile(data);
+    if (data) {
+      setProfile(data);
+      if (data.config) setInitialConfig(data.config);
+    }
   }, [callTool]);
 
   useEffect(() => {
-    if (connected && activeTab === 'profile' && !profile) {
+    if (connected && (activeTab === 'profile' || activeTab === 'settings') && !profile) {
       void loadProfile();
     }
   }, [connected, activeTab, profile, loadProfile]);
@@ -330,13 +225,11 @@ export function AppView() {
 
   const copyTextReliably = useCallback(
     async (text: string): Promise<boolean> => {
-      // 1. Host OS clipboard via MCP server (works reliably in WSL/Windows even inside sandboxed iframes)
       const serverRes = await callTool<{ ok?: boolean }>('app_copy_to_clipboard', { text });
       if (serverRes?.ok) {
         return true;
       }
 
-      // 2. Browser Clipboard API
       try {
         if (navigator.clipboard?.writeText) {
           await navigator.clipboard.writeText(text);
@@ -346,7 +239,6 @@ export function AppView() {
         // continue to execCommand fallback
       }
 
-      // 3. Legacy execCommand('copy') fallback
       try {
         const ta = document.createElement('textarea');
         ta.value = text;
@@ -371,10 +263,14 @@ export function AppView() {
 
   const handleAskPaper = useCallback(
     async (paper: DigestPaper, customQuestion?: string, targetNew = false) => {
-      const text = buildAskPrompt(paper, customQuestion);
+      const text = buildAskPrompt(
+        paper,
+        customQuestion,
+        activeConfig?.output?.qa_focus_hint,
+      );
+      const model = activeConfig?.automation?.default_model ?? 'pro';
       const app = appRef.current;
 
-      // Case 1: Active conversation side pane (host message capability available)
       if (app && canMessage) {
         try {
           const payload: Record<string, unknown> = {
@@ -394,12 +290,11 @@ export function AppView() {
         }
       }
 
-      // Case 2: Standalone / global view with server-side ConversationService access
       if (serverCanCreateChat) {
         const title = `arXiv:${paper.arxiv_id} · ${paper.title.slice(0, 60)}`;
         const created = await callTool<{ ok?: boolean; conversation_id?: string; error?: string }>(
           'app_start_new_chat',
-          { title, prompt: text, model: 'pro' },
+          { title, prompt: text, model },
         );
         if (created?.ok) {
           showToast(`已创建新对话「arXiv:${paper.arxiv_id}」，请在左侧对话列表查看`);
@@ -407,7 +302,6 @@ export function AppView() {
         }
       }
 
-      // Case 3: Reliable OS clipboard copy fallback
       const copied = await copyTextReliably(text);
       if (copied) {
         showToast('已复制提问指令到剪贴板，在左侧输入框 Ctrl+V 即可提问');
@@ -415,13 +309,15 @@ export function AppView() {
         showToast('请从下方弹窗复制提问指令');
       }
     },
-    [canMessage, serverCanCreateChat, callTool, copyTextReliably, showToast],
+    [activeConfig, canMessage, serverCanCreateChat, callTool, copyTextReliably, showToast],
   );
 
   const handleRunManualDigest = useCallback(async () => {
     const prompt =
       '请立即使用 arxiv-daily-digest 技能执行一次 arXiv 每日摘要生成（若今日 arXiv 无更新可使用 force=true 拉取最新批次作为预览），保存后刷新 arXiv Daily 面板。';
+    const model = activeConfig?.automation?.default_model ?? 'pro';
     const app = appRef.current;
+
     if (app && canMessage) {
       try {
         await app.sendMessage({
@@ -438,7 +334,7 @@ export function AppView() {
       const created = await callTool<{ ok?: boolean }>('app_start_new_chat', {
         title: 'arXiv Daily 手动生成日报',
         prompt,
-        model: 'pro',
+        model,
       });
       if (created?.ok) {
         showToast('已创建新对话运行日报生成，请在左侧对话列表查看');
@@ -451,7 +347,7 @@ export function AppView() {
     } else {
       showToast('请从弹窗复制运行指令');
     }
-  }, [canMessage, serverCanCreateChat, callTool, copyTextReliably, showToast]);
+  }, [activeConfig, canMessage, serverCanCreateChat, callTool, copyTextReliably, showToast]);
 
   const handleToggleInteraction = useCallback(
     async (
@@ -515,19 +411,65 @@ export function AppView() {
               }
             : prev,
         );
-        showToast('研究画像已保存');
+        setInitialConfig(res.config);
+        showToast('配置已保存');
       }
     },
     [callTool, showToast],
   );
 
-  const handleRefreshZotero = useCallback(async () => {
-    const res = await callTool<{ zotero_preview: ZoteroPreview }>('app_refresh_zotero', {});
-    if (res?.zotero_preview) {
-      setProfile((prev) => (prev ? { ...prev, zotero_preview: res.zotero_preview } : prev));
-      showToast(res.zotero_preview.ok ? 'Zotero 连接正常，已刷新' : 'Zotero 连接失败');
-    }
-  }, [callTool, showToast]);
+  const handleRefreshZotero = useCallback(
+    async (draftZotero: ProfileConfig['zotero']) => {
+      const res = await callTool<{ zotero_preview: ZoteroPreview }>('app_refresh_zotero', {
+        zotero_config: draftZotero,
+      });
+      if (res?.zotero_preview) {
+        setProfile((prev) => (prev ? { ...prev, zotero_preview: res.zotero_preview } : prev));
+        showToast(res.zotero_preview.ok ? 'Zotero 连接正常，已刷新' : 'Zotero 连接失败');
+      }
+    },
+    [callTool, showToast],
+  );
+
+  const handleResetState = useCallback(
+    async (opts: { clear_seen_ids: boolean; clear_last_announcement: boolean }) => {
+      const res = await callTool<{ ok?: boolean; state?: ProfileStateInfo }>('app_reset_state', opts);
+      if (res?.ok && res.state) {
+        setProfile((prev) => (prev ? { ...prev, state: res.state } : prev));
+        showToast(opts.clear_seen_ids ? '已清空已读去重缓存并重置更新锁' : '已重置今日更新锁');
+      }
+    },
+    [callTool, showToast],
+  );
+
+  const handleSyncAutomation = useCallback(
+    async (autoCfg: ProfileConfig['automation']) => {
+      const res = await callTool<{
+        ok?: boolean;
+        config?: ProfileConfig;
+        automation_status?: AutomationStatus;
+      }>('app_sync_automation', {
+        schedule_time: autoCfg.schedule_time,
+        timezone_name: autoCfg.timezone,
+        weekdays_only: autoCfg.weekdays_only,
+        default_model: autoCfg.default_model,
+      });
+      if (res?.ok) {
+        setProfile((prev) =>
+          prev
+            ? {
+                ...prev,
+                config: res.config ?? prev.config,
+                automation_status: res.automation_status ?? prev.automation_status,
+              }
+            : prev,
+        );
+        if (res.config) setInitialConfig(res.config);
+        showToast('定时任务配置已写入（请在 Automations 面板中确认开启）');
+      }
+    },
+    [callTool, showToast],
+  );
 
   const toggleExpand = (id: string) =>
     setExpandedIds((prev) => ({ ...prev, [id]: !prev[id] }));
@@ -559,6 +501,18 @@ export function AppView() {
     };
   }, [digest, searchQuery]);
 
+  const primaryCats = activeConfig?.arxiv?.primary_categories;
+  const secondaryCats = activeConfig?.arxiv?.secondary_categories;
+  const primaryLabel = formatCategoriesLabel(primaryCats, 2);
+  const secondaryLabel =
+    secondaryCats && secondaryCats.length > 0
+      ? formatCategoriesLabel(secondaryCats, 3)
+      : '跨学科关联分区';
+  const qaPresets =
+    activeConfig?.output?.qa_presets && activeConfig.output.qa_presets.length > 0
+      ? activeConfig.output.qa_presets
+      : DISCIPLINE_PRESETS[0].qa_presets;
+
   const renderPaperCard = (
     paper: DigestPaper,
     tierKey: 'tier1' | 'tier2' | 'tier3',
@@ -570,7 +524,7 @@ export function AppView() {
       tierKey === 'tier1' ? 'badge-t1' : tierKey === 'tier2' ? 'badge-t2' : 'badge-t3';
     const tierLabel =
       tierKey === 'tier1'
-        ? 'Tier 1 · 核心 str-el'
+        ? 'Tier 1 · 核心'
         : tierKey === 'tier2'
           ? 'Tier 2 · 跨区相关'
           : 'Tier 3 · 跨界重磅';
@@ -782,16 +736,12 @@ export function AppView() {
                 向 Antigravity 追问这篇论文
                 {!canMessage && !serverCanCreateChat && (
                   <span style={{ fontWeight: 400, color: 'var(--text-tertiary)', marginLeft: 6 }}>
-                    （当前为独立视图或未发送的空白新对话页，点击将复制到系统剪贴板；在已创建的对话右侧边栏打开即可一键直发或开新对话）
+                    （当前为独立视图或空白新对话页，点击将复制到剪贴板；在已创建对话的右侧边栏打开即可一键直发）
                   </span>
                 )}
               </div>
               <div className="qa-chips">
-                {[
-                  '总结它的核心哈密顿量、方法与关键结论',
-                  '这篇文章与我当前研究有哪些可借鉴之处？',
-                  '检查这篇文章的主要假设与局限性',
-                ].map((preset) => (
+                {qaPresets.map((preset) => (
                   <button
                     key={preset}
                     type="button"
@@ -808,7 +758,7 @@ export function AppView() {
                 <input
                   type="text"
                   className="text-input"
-                  placeholder="输入你想问的具体问题（留空则进行全面解读）..."
+                  placeholder="输入你想问的具体问题（留空则按设置的默认视角全面解读）..."
                   value={questionDrafts[paper.arxiv_id] || ''}
                   onChange={(e) =>
                     setQuestionDrafts((prev) => ({ ...prev, [paper.arxiv_id]: e.target.value }))
@@ -835,423 +785,6 @@ export function AppView() {
   };
 
   // ---------------------------------------------------------------------------
-  // Render Profile Tab
-  // ---------------------------------------------------------------------------
-
-  const renderProfileTab = () => {
-    if (loadingProfile || !profile) {
-      return (
-        <div className="empty-state">
-          <h3>正在加载研究画像...</h3>
-        </div>
-      );
-    }
-
-    const { config, publications, current_research, zotero_preview } = profile;
-    const weights = config.weights;
-    const wSum =
-      (weights.zotero_1a || 0) +
-        (weights.publications_1b || 0) +
-        (weights.current_research_1c || 0) || 1;
-
-    const updateWeight = (key: keyof ProfileConfig['weights'], val: number) => {
-      setProfile((prev) =>
-        prev
-          ? {
-              ...prev,
-              config: {
-                ...prev.config,
-                weights: { ...prev.config.weights, [key]: val },
-              },
-            }
-          : prev,
-      );
-    };
-
-    const toggleExcludedCollection = (colName: string) => {
-      const current = config.zotero.excluded_collections || [];
-      const exists = current.some((c) => c.toLowerCase() === colName.toLowerCase());
-      const nextExcluded = exists
-        ? current.filter((c) => c.toLowerCase() !== colName.toLowerCase())
-        : [...current, colName];
-      setProfile((prev) =>
-        prev
-          ? {
-              ...prev,
-              config: {
-                ...prev.config,
-                zotero: { ...prev.config.zotero, excluded_collections: nextExcluded },
-              },
-            }
-          : prev,
-      );
-    };
-
-    const addPublication = () => {
-      const nextPub: PublicationItem = {
-        id: `pub-${Date.now()}`,
-        title: '',
-        year: String(new Date().getFullYear()),
-        venue: '',
-        arxiv_id: '',
-        abstract: '',
-        keywords: [],
-      };
-      setProfile((prev) =>
-        prev ? { ...prev, publications: [...prev.publications, nextPub] } : prev,
-      );
-    };
-
-    const updatePub = (idx: number, patch: Partial<PublicationItem>) => {
-      setProfile((prev) => {
-        if (!prev) return prev;
-        const copy = [...prev.publications];
-        copy[idx] = { ...copy[idx], ...patch };
-        return { ...prev, publications: copy };
-      });
-    };
-
-    const removePub = (idx: number) => {
-      setProfile((prev) =>
-        prev
-          ? { ...prev, publications: prev.publications.filter((_, i) => i !== idx) }
-          : prev,
-      );
-    };
-
-    return (
-      <div className="profile-grid">
-        {/* Priority Weights */}
-        <section className="panel-card">
-          <div className="panel-header">
-            <div>
-              <div className="panel-title">三源推荐优先级权重（1a / 1b / 1c）</div>
-              <div className="panel-sub">调整三个来源在相关性排序中的相对权重</div>
-            </div>
-            <button
-              type="button"
-              className="btn btn-primary"
-              disabled={savingProfile}
-              onClick={() => handleSaveProfile(profile)}
-            >
-              {savingProfile ? '保存中...' : '保存全部设置'}
-            </button>
-          </div>
-
-          <div className="weight-row">
-            <span>1c · 当前研究</span>
-            <input
-              type="range"
-              min={0}
-              max={100}
-              value={Math.round((weights.current_research_1c || 0) * 100)}
-              onChange={(e) => updateWeight('current_research_1c', Number(e.target.value) / 100)}
-            />
-            <strong>{Math.round(((weights.current_research_1c || 0) / wSum) * 100)}%</strong>
-          </div>
-
-          <div className="weight-row">
-            <span>1b · 既往出版</span>
-            <input
-              type="range"
-              min={0}
-              max={100}
-              value={Math.round((weights.publications_1b || 0) * 100)}
-              onChange={(e) => updateWeight('publications_1b', Number(e.target.value) / 100)}
-            />
-            <strong>{Math.round(((weights.publications_1b || 0) / wSum) * 100)}%</strong>
-          </div>
-
-          <div className="weight-row">
-            <span>1a · Zotero 文献库</span>
-            <input
-              type="range"
-              min={0}
-              max={100}
-              value={Math.round((weights.zotero_1a || 0) * 100)}
-              onChange={(e) => updateWeight('zotero_1a', Number(e.target.value) / 100)}
-            />
-            <strong>{Math.round(((weights.zotero_1a || 0) / wSum) * 100)}%</strong>
-          </div>
-        </section>
-
-        {/* 1c Current Research */}
-        <section className="panel-card">
-          <div className="panel-header">
-            <div>
-              <div className="panel-title">1c · 当前研究区域（自由编辑）</div>
-              <div className="panel-sub">
-                用于描述不在本机上的当前课题、物理模型、数值方法与负向过滤词
-              </div>
-            </div>
-            <button
-              type="button"
-              className="btn"
-              disabled={savingProfile}
-              onClick={() => handleSaveProfile(profile)}
-            >
-              保存 1c
-            </button>
-          </div>
-          <textarea
-            className="textarea-input"
-            rows={10}
-            value={current_research}
-            onChange={(e) =>
-              setProfile((prev) => (prev ? { ...prev, current_research: e.target.value } : prev))
-            }
-          />
-        </section>
-
-        {/* 1b Past Publications */}
-        <section className="panel-card">
-          <div className="panel-header">
-            <div>
-              <div className="panel-title">1b · 既往出版 ({publications.length})</div>
-              <div className="panel-sub">录入你已发表的论文，作为核心研究兴趣的高精度锚点</div>
-            </div>
-            <div className="action-group">
-              <button type="button" className="btn" onClick={addPublication}>
-                + 添加论文
-              </button>
-              <button
-                type="button"
-                className="btn btn-primary"
-                disabled={savingProfile}
-                onClick={() => handleSaveProfile(profile)}
-              >
-                保存 1b
-              </button>
-            </div>
-          </div>
-
-          {publications.length === 0 ? (
-            <div style={{ fontSize: 13, color: 'var(--text-tertiary)', padding: '8px 0' }}>
-              暂未录入既往出版。点击“+ 添加论文”填入你的两篇文章（或直接在对话中把标题/arXiv号发给 Agent 自动补全）。
-            </div>
-          ) : (
-            publications.map((pub, idx) => (
-              <div key={pub.id || idx} className="pub-card">
-                <div className="pub-row">
-                  <input
-                    className="text-input"
-                    placeholder="论文标题"
-                    value={pub.title}
-                    onChange={(e) => updatePub(idx, { title: e.target.value })}
-                  />
-                  <input
-                    className="text-input"
-                    placeholder="年份"
-                    value={pub.year}
-                    onChange={(e) => updatePub(idx, { year: e.target.value })}
-                  />
-                  <input
-                    className="text-input"
-                    placeholder="arXiv ID (选填)"
-                    value={pub.arxiv_id}
-                    onChange={(e) => updatePub(idx, { arxiv_id: e.target.value })}
-                  />
-                </div>
-                <div className="pub-row" style={{ gridTemplateColumns: '1fr 1fr auto' }}>
-                  <input
-                    className="text-input"
-                    placeholder="期刊 / 会议 (如 PRB, PRL)"
-                    value={pub.venue}
-                    onChange={(e) => updatePub(idx, { venue: e.target.value })}
-                  />
-                  <input
-                    className="text-input"
-                    placeholder="关键词（逗号分隔）"
-                    value={(pub.keywords || []).join(', ')}
-                    onChange={(e) =>
-                      updatePub(idx, {
-                        keywords: e.target.value
-                          .split(',')
-                          .map((s) => s.trim())
-                          .filter(Boolean),
-                      })
-                    }
-                  />
-                  <button type="button" className="btn" onClick={() => removePub(idx)}>
-                    删除
-                  </button>
-                </div>
-                <textarea
-                  className="textarea-input"
-                  rows={3}
-                  placeholder="摘要或核心方法简介（选填）"
-                  value={pub.abstract}
-                  onChange={(e) => updatePub(idx, { abstract: e.target.value })}
-                />
-              </div>
-            ))
-          )}
-        </section>
-
-        {/* 1a Zotero */}
-        <section className="panel-card">
-          <div className="panel-header">
-            <div>
-              <div className="panel-title">1a · Zotero 文献库连接</div>
-              <div className="panel-sub">
-                优先只读复制 Windows Zotero 数据库（不锁文件）；不可用时可回退至 Zotero Web API
-              </div>
-            </div>
-            <div className="action-group">
-              <button type="button" className="btn" onClick={handleRefreshZotero}>
-                刷新检测
-              </button>
-              <button
-                type="button"
-                className="btn btn-primary"
-                disabled={savingProfile}
-                onClick={() => handleSaveProfile(profile)}
-              >
-                保存配置
-              </button>
-            </div>
-          </div>
-
-          <div style={{ marginBottom: 10 }}>
-            {zotero_preview?.ok ? (
-              <span className="status-ok">
-                ● 已连接 ({zotero_preview.source}) · 共检测到 {zotero_preview.total_literature_count ?? 0}{' '}
-                篇文献
-              </span>
-            ) : (
-              <span className="status-err">
-                ● 未连接：{zotero_preview?.error || '请检查路径或配置 Web API'}
-              </span>
-            )}
-          </div>
-
-          <div className="form-grid">
-            <label className="field-label">
-              连接模式
-              <select
-                className="select-input"
-                value={config.zotero.mode}
-                onChange={(e) =>
-                  setProfile((prev) =>
-                    prev
-                      ? {
-                          ...prev,
-                          config: {
-                            ...prev.config,
-                            zotero: { ...prev.config.zotero, mode: e.target.value },
-                          },
-                        }
-                      : prev,
-                  )
-                }
-              >
-                <option value="auto">Auto（优先本地 SQLite，失败则用 API）</option>
-                <option value="sqlite">仅本地 SQLite (WSL → Windows)</option>
-                <option value="api">仅 Zotero Web API</option>
-                <option value="disabled">停用 Zotero</option>
-              </select>
-            </label>
-
-            <label className="field-label">
-              本地 zotero.sqlite 路径（留空自动探测）
-              <input
-                className="text-input"
-                placeholder="留空自动探测本机或 WSL 下的 Windows Zotero 数据库"
-                value={config.zotero.sqlite_path}
-                onChange={(e) =>
-                  setProfile((prev) =>
-                    prev
-                      ? {
-                          ...prev,
-                          config: {
-                            ...prev.config,
-                            zotero: { ...prev.config.zotero, sqlite_path: e.target.value },
-                          },
-                        }
-                      : prev,
-                  )
-                }
-              />
-            </label>
-
-            <label className="field-label">
-              Zotero Web API User ID（备用）
-              <input
-                className="text-input"
-                placeholder="选填"
-                value={config.zotero.api_user_id}
-                onChange={(e) =>
-                  setProfile((prev) =>
-                    prev
-                      ? {
-                          ...prev,
-                          config: {
-                            ...prev.config,
-                            zotero: { ...prev.config.zotero, api_user_id: e.target.value },
-                          },
-                        }
-                      : prev,
-                  )
-                }
-              />
-            </label>
-
-            <label className="field-label">
-              Zotero Web API Key（备用）
-              <input
-                type="password"
-                className="text-input"
-                placeholder="选填"
-                value={config.zotero.api_key}
-                onChange={(e) =>
-                  setProfile((prev) =>
-                    prev
-                      ? {
-                          ...prev,
-                          config: {
-                            ...prev.config,
-                            zotero: { ...prev.config.zotero, api_key: e.target.value },
-                          },
-                        }
-                      : prev,
-                  )
-                }
-              />
-            </label>
-          </div>
-
-          {zotero_preview?.collections && zotero_preview.collections.length > 0 && (
-            <div style={{ marginTop: 10 }}>
-              <div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
-                点击分类标签可切换是否纳入画像（划线表示排除，适合排除非学术或临时归档分类）：
-              </div>
-              <div className="collection-chips">
-                {zotero_preview.collections
-                  .filter((c) => c.count > 0)
-                  .map((c) => {
-                    const isExcluded = (config.zotero.excluded_collections || []).some(
-                      (ex) => ex.toLowerCase() === c.name.toLowerCase(),
-                    );
-                    return (
-                      <button
-                        key={String(c.id)}
-                        type="button"
-                        className={`col-chip ${isExcluded ? 'excluded' : ''}`}
-                        onClick={() => toggleExcludedCollection(c.name)}
-                      >
-                        {c.name} ({c.count})
-                      </button>
-                    );
-                  })}
-              </div>
-            </div>
-          )}
-        </section>
-      </div>
-    );
-  };
-
-  // ---------------------------------------------------------------------------
   // Main Layout
   // ---------------------------------------------------------------------------
 
@@ -1267,7 +800,7 @@ export function AppView() {
           <div>
             <div className="brand-title">arXiv Daily</div>
             <div className="brand-sub">
-              cond-mat.str-el 个性化追踪 · 1a Zotero / 1b 出版 / 1c 当前研究
+              {primaryLabel} 个性化追踪 · 1a Zotero / 1b 出版 / 1c 当前研究
             </div>
           </div>
         </div>
@@ -1313,6 +846,13 @@ export function AppView() {
             >
               研究画像
             </button>
+            <button
+              type="button"
+              className={`tab-btn ${activeTab === 'settings' ? 'active' : ''}`}
+              onClick={() => setActiveTab('settings')}
+            >
+              设置
+            </button>
           </div>
 
           <button type="button" className="btn" onClick={handleRunManualDigest} title="手动触发今日摘要">
@@ -1331,7 +871,7 @@ export function AppView() {
             <div className="empty-state">
               <h3>还没有生成的 arXiv 日报</h3>
               <p>
-                先在右上角「研究画像」里确认 Zotero 连接、补充你的 2 篇既往出版（1b）和当前研究方向（1c），然后点击下方按钮即可立即试跑第一期日报。
+                先在「设置」里选择你的学科订阅分类并检查 Zotero 连接，并在「研究画像」中填写既往出版（1b）与当前研究方向（1c），然后即可立即试跑第一期日报。
               </p>
               <div className="action-group" style={{ justifyContent: 'center' }}>
                 <button type="button" className="btn btn-primary" onClick={handleRunManualDigest}>
@@ -1339,6 +879,9 @@ export function AppView() {
                 </button>
                 <button type="button" className="btn" onClick={() => setActiveTab('profile')}>
                   配置研究画像 (1a/1b/1c)
+                </button>
+                <button type="button" className="btn" onClick={() => setActiveTab('settings')}>
+                  打开系统设置
                 </button>
               </div>
             </div>
@@ -1362,8 +905,11 @@ export function AppView() {
                 <div className="pill-group">
                   {(
                     [
-                      ['all', `全部 (${(digest.tiers?.tier1?.length || 0) + (digest.tiers?.tier2?.length || 0) + (digest.tiers?.tier3?.length || 0)})`],
-                      ['tier1', `Tier 1 核心 str-el (${digest.tiers?.tier1?.length || 0})`],
+                      [
+                        'all',
+                        `全部 (${(digest.tiers?.tier1?.length || 0) + (digest.tiers?.tier2?.length || 0) + (digest.tiers?.tier3?.length || 0)})`,
+                      ],
+                      ['tier1', `Tier 1 核心 (${digest.tiers?.tier1?.length || 0})`],
                       ['tier2', `Tier 2 跨区相关 (${digest.tiers?.tier2?.length || 0})`],
                       ['tier3', `Tier 3 跨界重磅 (${digest.tiers?.tier3?.length || 0})`],
                     ] as Array<[TierFilter, string]>
@@ -1392,8 +938,8 @@ export function AppView() {
                 <section className="tier-section">
                   <div className="tier-heading">
                     <span className="tier-dot t1" />
-                    <span className="tier-title">Tier 1 · 核心区 (cond-mat.str-el)</span>
-                    <span className="tier-desc">与你当前研究、既往出版与 Zotero 高度相关</span>
+                    <span className="tier-title">Tier 1 · 核心订阅 ({primaryLabel})</span>
+                    <span className="tier-desc">与你当前研究、既往出版与 Zotero 文献高度相关</span>
                   </div>
                   <div className="paper-list">
                     {filteredTiers.tier1.map((p) => renderPaperCard(p, 'tier1', digest.date))}
@@ -1406,7 +952,7 @@ export function AppView() {
                   <div className="tier-heading">
                     <span className="tier-dot t2" />
                     <span className="tier-title">Tier 2 · 跨区潜在相关</span>
-                    <span className="tier-desc">其他 cond-mat / quant-ph / hep-th 中值得关注的高质量工作</span>
+                    <span className="tier-desc">{secondaryLabel} 中值得关注的高相关性工作</span>
                   </div>
                   <div className="paper-list">
                     {filteredTiers.tier2.map((p) => renderPaperCard(p, 'tier2', digest.date))}
@@ -1452,28 +998,38 @@ export function AppView() {
         </section>
       )}
 
-      {activeTab === 'profile' && renderProfileTab()}
+      {activeTab === 'profile' && (
+        <ProfileTab
+          profile={profile}
+          loading={loadingProfile}
+          saving={savingProfile}
+          onChangeProfile={setProfile}
+          onSaveProfile={handleSaveProfile}
+          onGoSettings={() => setActiveTab('settings')}
+          onShowToast={showToast}
+        />
+      )}
+
+      {activeTab === 'settings' && (
+        <SettingsTab
+          profile={profile}
+          loading={loadingProfile}
+          saving={savingProfile}
+          onChangeProfile={setProfile}
+          onSaveProfile={handleSaveProfile}
+          onRefreshZotero={handleRefreshZotero}
+          onResetState={handleResetState}
+          onSyncAutomation={handleSyncAutomation}
+          onCopyText={copyTextReliably}
+          onShowToast={showToast}
+        />
+      )}
 
       {fallbackCopyPrompt && (
-        <div
-          style={{
-            position: 'fixed',
-            inset: 0,
-            background: 'rgba(0,0,0,0.45)',
-            display: 'grid',
-            placeItems: 'center',
-            zIndex: 60,
-            padding: 16,
-          }}
-          onClick={() => setFallbackCopyPrompt(null)}
-        >
-          <div
-            className="panel-card"
-            style={{ width: '100%', maxWidth: 560, background: 'var(--bg-primary)' }}
-            onClick={(e) => e.stopPropagation()}
-          >
+        <div className="modal-backdrop" onClick={() => setFallbackCopyPrompt(null)}>
+          <div className="panel-card modal-card" onClick={(e) => e.stopPropagation()}>
             <div className="panel-header">
-              <div className="panel-title">手动复制提问指令（Ctrl+C）</div>
+              <div className="panel-title">手动复制内容（Ctrl+C）</div>
               <button type="button" className="btn" onClick={() => setFallbackCopyPrompt(null)}>
                 关闭
               </button>

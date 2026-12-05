@@ -413,8 +413,16 @@ def read_zotero_library(zotero_cfg: dict[str, Any]) -> dict[str, Any]:
     sqlite_path = str(zotero_cfg.get("sqlite_path") or "").strip()
     if not sqlite_path:
         sqlite_path = detect_default_zotero_sqlite()
-    inc = list(zotero_cfg.get("included_collections") or [])
-    exc = list(zotero_cfg.get("excluded_collections") or [])
+    filter_mode = str(zotero_cfg.get("filter_mode") or "").strip().lower()
+    if filter_mode == "include":
+        inc = list(zotero_cfg.get("included_collections") or [])
+        exc = []
+    elif filter_mode == "exclude":
+        inc = []
+        exc = list(zotero_cfg.get("excluded_collections") or [])
+    else:
+        inc = list(zotero_cfg.get("included_collections") or [])
+        exc = list(zotero_cfg.get("excluded_collections") or [])
     max_items = int(zotero_cfg.get("max_items") or 150)
 
     if mode in ("auto", "sqlite"):
@@ -426,7 +434,7 @@ def read_zotero_library(zotero_cfg: dict[str, Any]) -> dict[str, Any]:
             return {
                 "ok": False,
                 "source": "sqlite",
-                "error": "Could not auto-detect zotero.sqlite. Please set sqlite_path in Research Profile.",
+                "error": "Could not auto-detect zotero.sqlite. Please set sqlite_path in Settings.",
                 "collections": [],
                 "items": [],
             }

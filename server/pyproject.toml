@@ -1,7 +1,7 @@
 [project]
 name = "arxiv-daily-server"
 version = "0.1.0"
-description = "Antigravity MCP App server for personalized daily arXiv condensed matter digests"
+description = "Antigravity MCP App server for personalized daily arXiv digests"
 requires-python = ">=3.11"
 dependencies = [
     "mcp>=1.8.0",

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import copy
 import json
 import os
 import shutil
@@ -26,7 +27,7 @@ from arxiv_fetcher import (  # noqa: E402
     fetch_daily_candidates as _fetch_candidates,
     fetch_paper_details as _fetch_details,
 )
-from storage import Storage  # noqa: E402
+from storage import Storage, get_automation_status, sync_automation_sidecar  # noqa: E402
 from zotero_reader import read_zotero_library  # noqa: E402
 
 APP_URI = "ui://arxiv-daily/app.html"
@@ -83,6 +84,15 @@ mcp = MCPServer("arxiv-daily")
 # ---------------------------------------------------------------------------
 
 
+def _public_config(config: dict[str, Any]) -> dict[str, Any]:
+    """Return a copy of config with sensitive credentials redacted."""
+    clean = copy.deepcopy(config)
+    zotero = clean.get("zotero")
+    if isinstance(zotero, dict) and zotero.get("api_key"):
+        zotero["api_key"] = ""
+    return clean
+
+
 def _can_create_conversation() -> bool:
     return bool(
         os.environ.get("ANTIGRAVITY_LS_ADDRESS")
@@ -104,10 +114,11 @@ def _create_conversation_via_ls(
         }
     body: dict[str, Any] = {
         "title": title[:120],
-        "model": model or "pro",
         "tags": ["arxiv-daily"],
         "prompt": [{"text": prompt}],
     }
+    if model and model != "default":
+        body["model"] = model
     proj = os.environ.get("ANTIGRAVITY_PROJECT_ID", "").strip()
     if proj:
         body["projectId"] = proj
@@ -214,8 +225,8 @@ def arxiv_daily_app_html() -> str:
     title="arXiv Daily",
     description=(
         "Open the interactive arXiv Daily reader UI showing the daily executive briefing, "
-        "3-tier personalized paper recommendations (cond-mat.str-el, cross-section, landmark), "
-        "historical archive, and 1a/1b/1c research profile settings."
+        "3-tier personalized paper recommendations (primary categories, cross-section, landmark), "
+        "historical archive, 1a/1b/1c research profile, and plugin settings."
     ),
     meta=PANE_META,
 )
@@ -234,6 +245,7 @@ def open_arxiv_daily(date: str | None = None) -> types.CallToolResult:
         "active_date": active_date,
         "digest": digest,
         "bookmarks": bookmarks,
+        "config": _public_config(config),
         "server_capabilities": {
             "can_create_conversation": _can_create_conversation(),
         },
@@ -284,6 +296,7 @@ def app_get_digest(date: str | None = None) -> types.CallToolResult:
     dates = st.list_digest_dates()
     digest = st.get_digest(date)
     bookmarks = st.list_bookmarked_papers(limit=100)
+    config = st.get_config()
     return _ok_result(
         f"Loaded digest {digest['date'] if digest else 'none'}",
         {
@@ -291,6 +304,7 @@ def app_get_digest(date: str | None = None) -> types.CallToolResult:
             "active_date": digest["date"] if digest else None,
             "digest": digest,
             "bookmarks": bookmarks,
+            "config": _public_config(config),
         },
     )
 
@@ -324,6 +338,7 @@ def app_get_profile() -> types.CallToolResult:
                 "seen_count": len(state.get("seen_arxiv_ids") or []),
             },
             "zotero_preview": zotero_preview,
+            "automation_status": get_automation_status(),
             "data_dir": str(st.root),
             "server_capabilities": {
                 "can_create_conversation": _can_create_conversation(),
@@ -365,14 +380,81 @@ def app_save_profile(
     description="App-only tool to re-scan Zotero SQLite/API and list collections and recent items.",
     meta=APP_ONLY_META,
 )
-def app_refresh_zotero() -> types.CallToolResult:
+def app_refresh_zotero(zotero_config: dict[str, Any] | None = None) -> types.CallToolResult:
     st = get_storage()
     z_cfg = dict(st.get_config().get("zotero") or {})
+    if isinstance(zotero_config, dict):
+        z_cfg.update(zotero_config)
     z_cfg["max_items"] = 20
     preview = read_zotero_library(z_cfg)
     return _ok_result(
         f"Zotero status: {'ok' if preview.get('ok') else 'error'}",
         {"zotero_preview": preview},
+    )
+
+
+@mcp.tool(
+    name="app_reset_state",
+    title="Reset Seen Cache & Announcement Lock",
+    description="App-only tool to reset last_announcement_date and/or clear seen_arxiv_ids cache.",
+    meta=APP_ONLY_META,
+)
+def app_reset_state(
+    clear_seen_ids: bool = True,
+    clear_last_announcement: bool = True,
+) -> types.CallToolResult:
+    st = get_storage()
+    state = st.reset_state(
+        clear_seen_ids=clear_seen_ids,
+        clear_last_announcement=clear_last_announcement,
+    )
+    return _ok_result(
+        "Reset digest state",
+        {
+            "ok": True,
+            "state": {
+                "last_announcement_date": state.get("last_announcement_date"),
+                "last_run_at": state.get("last_run_at"),
+                "seen_count": len(state.get("seen_arxiv_ids") or []),
+            },
+        },
+    )
+
+
+@mcp.tool(
+    name="app_sync_automation",
+    title="Sync Scheduled Automation Sidecar",
+    description="App-only tool to persist automation schedule settings and write the Antigravity schedule sidecar.json.",
+    meta=APP_ONLY_META,
+)
+def app_sync_automation(
+    schedule_time: str = "16:00",
+    timezone_name: str = "America/New_York",
+    weekdays_only: bool = False,
+    default_model: str = "pro",
+) -> types.CallToolResult:
+    st = get_storage()
+    saved_cfg = st.save_config(
+        {
+            "automation": {
+                "schedule_time": schedule_time,
+                "timezone": timezone_name,
+                "weekdays_only": weekdays_only,
+                "default_model": default_model,
+            }
+        }
+    )
+    status = sync_automation_sidecar(
+        saved_cfg.get("automation") or {},
+        plugin_root=PLUGIN_ROOT,
+    )
+    return _ok_result(
+        "Synchronized scheduled automation sidecar",
+        {
+            "ok": True,
+            "config": saved_cfg,
+            "automation_status": status,
+        },
     )
 
 
@@ -448,7 +530,7 @@ def app_copy_to_clipboard(text: str) -> types.CallToolResult:
     title="Check arXiv Daily Updates",
     description=(
         "Check whether arXiv has posted a new announcement batch for the configured "
-        "primary categories (e.g. cond-mat.str-el) since the last processed digest. "
+        "primary categories (e.g. cond-mat.str-el, cs.LG, quant-ph) since the last processed digest. "
         "Call this first in every scheduled run; if has_updates is false and force is false, "
         "stop cleanly without creating a duplicate digest."
     ),
@@ -465,23 +547,28 @@ def check_arxiv_updates(force: bool = False) -> str:
     name="fetch_daily_candidates",
     title="Fetch Daily arXiv Candidates & Research Profile",
     description=(
-        "Fetch today's pre-ranked arXiv candidates across Tier 1 (cond-mat.str-el), "
-        "Tier 2 (other cond-mat / quant-ph / related sections), and Tier 3 (cross-field "
+        "Fetch today's pre-ranked arXiv candidates across Tier 1 (configured primary categories), "
+        "Tier 2 (configured secondary categories), and Tier 3 (cross-field "
         "landmark/trending papers), together with the user's weighted 1a (Zotero), "
         "1b (past publications), and 1c (current research) profile."
     ),
 )
 def fetch_daily_candidates(
     force: bool = False,
-    max_tier1: int = 75,
-    max_tier2: int = 50,
-    max_tier3: int = 18,
+    max_tier1: int | None = None,
+    max_tier2: int | None = None,
+    max_tier3: int | None = None,
 ) -> str:
     st = get_storage()
     cfg = st.get_config()
     pubs = st.get_publications()
     current_research = st.get_current_research()
     state = st.get_state()
+
+    pool = (cfg.get("arxiv") or {}).get("candidate_pool") or {}
+    eff_t1 = max_tier1 if max_tier1 is not None else int(pool.get("max_tier1", 75))
+    eff_t2 = max_tier2 if max_tier2 is not None else int(pool.get("max_tier2", 50))
+    eff_t3 = max_tier3 if max_tier3 is not None else int(pool.get("max_tier3", 18))
 
     zotero = read_zotero_library(cfg.get("zotero") or {})
     zotero_items = zotero.get("items") or []
@@ -493,9 +580,9 @@ def fetch_daily_candidates(
         current_research,
         state,
         force=force,
-        max_tier1=max_tier1,
-        max_tier2=max_tier2,
-        max_tier3=max_tier3,
+        max_tier1=eff_t1,
+        max_tier2=eff_t2,
+        max_tier3=eff_t3,
     )
 
     # Build a compact Zotero profile summary so we stay well within token budgets
@@ -512,6 +599,7 @@ def fetch_daily_candidates(
     result = {
         "profile": {
             "weights": cfg.get("weights"),
+            "arxiv_config": cfg.get("arxiv"),
             "output_preferences": cfg.get("output"),
             "1a_zotero": {
                 "ok": zotero.get("ok"),
@@ -590,7 +678,7 @@ def get_research_profile() -> str:
     z_preview = read_zotero_library(z_cfg)
     return json.dumps(
         {
-            "config": cfg,
+            "config": _public_config(cfg),
             "publications_1b": st.get_publications(),
             "current_research_1c": st.get_current_research(),
             "zotero_status": {
@@ -633,7 +721,7 @@ def update_research_profile(
     return json.dumps(
         {
             "ok": True,
-            "config": st.get_config(),
+            "config": _public_config(st.get_config()),
             "publications_1b": st.get_publications(),
             "current_research_1c_length": len(st.get_current_research()),
         },
