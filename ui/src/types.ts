@@ -54,6 +54,9 @@ export interface TokenUsageStats {
 export interface DigestData {
   date: string;
   announcement_date?: string;
+  announcement_at?: string;
+  announcement_timezone?: string;
+  announcement_utc_offset?: string;
   generated_at?: string;
   conversation_id?: string;
   briefing?: string;
@@ -176,12 +179,31 @@ export interface ProfilePayload {
   data_dir?: string;
 }
 
+export interface ArxivScheduleMeta {
+  announcement_date: string;
+  announcement_at: string;
+  announcement_timezone: string;
+  announcement_utc_offset: string;
+  announcement_display: string;
+  date_option_label: string;
+  is_announcement_day?: boolean;
+}
+
+export interface ArxivScheduleInfo {
+  timezone: string;
+  announcement_hour: number;
+  announcement_weekdays: number[];
+  latest_announcement_date: string;
+  latest_announcement_meta?: ArxivScheduleMeta;
+}
+
 export interface InitialPayload {
   dates?: string[];
   active_date?: string | null;
   digest?: DigestData | null;
   bookmarks?: DigestPaper[];
   config?: ProfileConfig;
+  arxiv_schedule?: ArxivScheduleInfo;
   server_capabilities?: {
     can_create_conversation?: boolean;
   };

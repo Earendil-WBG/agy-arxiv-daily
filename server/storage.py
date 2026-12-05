@@ -11,8 +11,10 @@ from pathlib import Path
 from typing import Any
 
 try:
+    from arxiv_time import announcement_meta, latest_arxiv_announcement_date
     from usage_tracker import normalize_conversation_id, resolve_digest_token_usage
 except ImportError:  # pragma: no cover - fallback when imported as package
+    from .arxiv_time import announcement_meta, latest_arxiv_announcement_date
     from .usage_tracker import normalize_conversation_id, resolve_digest_token_usage
 
 DEFAULT_DATA_DIR = Path.home() / ".gemini" / "config" / "arxiv-daily-data"
@@ -351,8 +353,8 @@ def sync_automation_sidecar(
     prompt = (
         f"Read the skill at {skill_path} and execute Mode 1 (Generate Daily Digest): "
         "(1) Call check_arxiv_updates(force=false) on the arxiv-daily_reader MCP server first; "
-        "if has_updates is false, report briefly that arXiv has no new announcements today and exit "
-        "without writing a duplicate digest. "
+        "if has_updates is false, report briefly that arXiv has no new announcements today or that "
+        "this batch was already generated (e.g., manually) and exit without writing a duplicate digest. "
         "(2) Otherwise call fetch_daily_candidates(force=false) to retrieve the user's weighted "
         "research profile (Zotero library, past publications, and current research), output preferences, "
         "plus Tier 1, Tier 2, and Tier 3 candidates. "
@@ -438,11 +440,21 @@ def _normalize_digest(
 ) -> dict[str, Any]:
     digest = dict(raw)
     date_str = str(
-        digest.get("date") or default_date or datetime.now().strftime("%Y-%m-%d")
+        digest.get("date") or default_date or latest_arxiv_announcement_date().isoformat()
     ).strip()
     digest["date"] = date_str
     if not digest.get("announcement_date"):
         digest["announcement_date"] = date_str
+    try:
+        meta = announcement_meta(str(digest["announcement_date"]))
+        if not digest.get("announcement_at"):
+            digest["announcement_at"] = meta["announcement_at"]
+        if not digest.get("announcement_timezone"):
+            digest["announcement_timezone"] = meta["announcement_timezone"]
+        if not digest.get("announcement_utc_offset"):
+            digest["announcement_utc_offset"] = meta["announcement_utc_offset"]
+    except ValueError:
+        pass
     if digest.get("briefing") is None:
         digest["briefing"] = ""
 
@@ -637,7 +649,9 @@ class Storage:
     ) -> dict[str, Any]:
         state = self.get_state()
         if announcement_date:
-            state["last_announcement_date"] = announcement_date
+            existing_last = str(state.get("last_announcement_date") or "").strip()
+            if not existing_last or announcement_date >= existing_last:
+                state["last_announcement_date"] = announcement_date
         state["last_run_at"] = datetime.now(timezone.utc).isoformat()
         if new_seen_ids:
             existing = list(state.get("seen_arxiv_ids") or [])
@@ -732,7 +746,7 @@ class Storage:
 
     def save_digest(self, digest: dict[str, Any], mark_seen: bool = True) -> dict[str, Any]:
         date_str = str(
-            digest.get("date") or datetime.now().strftime("%Y-%m-%d")
+            digest.get("date") or latest_arxiv_announcement_date().isoformat()
         ).strip()
         digest["date"] = date_str
         digest.setdefault("generated_at", datetime.now(timezone.utc).isoformat())

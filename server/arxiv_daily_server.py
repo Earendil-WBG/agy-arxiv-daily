@@ -27,6 +27,7 @@ from arxiv_fetcher import (  # noqa: E402
     fetch_daily_candidates as _fetch_candidates,
     fetch_paper_details as _fetch_details,
 )
+from arxiv_time import build_schedule_info  # noqa: E402
 from storage import (  # noqa: E402
     Storage,
     _has_token_usage,
@@ -256,6 +257,7 @@ def open_arxiv_daily(date: str | None = None) -> types.CallToolResult:
         "digest": digest,
         "bookmarks": bookmarks,
         "config": _public_config(config),
+        "arxiv_schedule": build_schedule_info(),
         "server_capabilities": {
             "can_create_conversation": _can_create_conversation(),
         },
@@ -315,6 +317,7 @@ def app_get_digest(date: str | None = None) -> types.CallToolResult:
             "digest": digest,
             "bookmarks": bookmarks,
             "config": _public_config(config),
+            "arxiv_schedule": build_schedule_info(),
         },
     )
 
@@ -543,16 +546,28 @@ def app_copy_to_clipboard(text: str) -> types.CallToolResult:
     title="Check arXiv Daily Updates",
     description=(
         "Check whether arXiv has posted a new announcement batch for the configured "
-        "primary categories (e.g. cond-mat.str-el, cs.LG, quant-ph) since the last processed digest. "
+        "primary categories (e.g. cond-mat.str-el, cs.LG, quant-ph) since the last processed digest, "
+        "or validate an optional target_date (YYYY-MM-DD in America/New_York, Sun-Thu 8pm ET). "
+        "When force is false, also returns has_updates=false (already_archived=true) if a digest for "
+        "the current announcement batch already exists on disk (e.g., manually generated). "
         "Call this first in every scheduled run; if has_updates is false and force is false, "
         "stop cleanly without creating a duplicate digest."
     ),
 )
-def check_arxiv_updates(force: bool = False) -> str:
+def check_arxiv_updates(
+    force: bool = False,
+    target_date: str | None = None,
+) -> str:
     st = get_storage()
     cfg = st.get_config()
     primary = (cfg.get("arxiv") or {}).get("primary_categories") or ["cond-mat.str-el"]
-    res = _check_updates(primary, st.get_state(), force=force)
+    res = _check_updates(
+        primary,
+        st.get_state(),
+        force=force,
+        target_date=target_date,
+        existing_digest_dates=st.list_digest_dates(),
+    )
     return json.dumps(res, ensure_ascii=False, indent=2)
 
 
@@ -560,7 +575,8 @@ def check_arxiv_updates(force: bool = False) -> str:
     name="fetch_daily_candidates",
     title="Fetch Daily arXiv Candidates & Research Profile",
     description=(
-        "Fetch today's pre-ranked arXiv candidates across Tier 1 (configured primary categories), "
+        "Fetch today's or a historical target_date's (YYYY-MM-DD, US Eastern Sun-Thu 8pm announcement date) "
+        "pre-ranked arXiv candidates across Tier 1 (configured primary categories), "
         "Tier 2 (configured secondary categories), and Tier 3 (cross-field "
         "landmark/trending papers), together with the user's weighted research profile "
         "(Zotero library, past publications, and current research)."
@@ -568,6 +584,7 @@ def check_arxiv_updates(force: bool = False) -> str:
 )
 def fetch_daily_candidates(
     force: bool = False,
+    target_date: str | None = None,
     max_tier1: int | None = None,
     max_tier2: int | None = None,
     max_tier3: int | None = None,
@@ -593,6 +610,7 @@ def fetch_daily_candidates(
         current_research,
         state,
         force=force,
+        target_date=target_date,
         max_tier1=eff_t1,
         max_tier2=eff_t2,
         max_tier3=eff_t3,

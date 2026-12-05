@@ -7,11 +7,33 @@ import math
 import re
 import xml.etree.ElementTree as ET
 from collections import Counter
-from datetime import datetime, timezone
-from email.utils import parsedate_to_datetime
+from datetime import date, datetime, timezone
 from typing import Any
 
 import httpx
+
+try:
+    from arxiv_time import (
+        announcement_meta,
+        latest_arxiv_announcement_date,
+        mailing_date_for_announcement,
+        parse_iso_date,
+        parse_rss_pubdate_to_announcement,
+        previous_arxiv_announcement_date,
+        is_arxiv_announcement_day,
+        submission_window_utc,
+    )
+except ImportError:  # pragma: no cover - fallback when imported as package
+    from .arxiv_time import (
+        announcement_meta,
+        latest_arxiv_announcement_date,
+        mailing_date_for_announcement,
+        parse_iso_date,
+        parse_rss_pubdate_to_announcement,
+        previous_arxiv_announcement_date,
+        is_arxiv_announcement_day,
+        submission_window_utc,
+    )
 
 USER_AGENT = "Antigravity-ArxivDaily/0.1 (mailto:research@local)"
 
@@ -63,11 +85,8 @@ def _parse_rss_feed(xml_text: str, requested_category: str) -> tuple[str | None,
     pub_date_str = channel.findtext("pubDate") or channel.findtext("lastBuildDate")
     announcement_date: str | None = None
     if pub_date_str:
-        try:
-            dt = parsedate_to_datetime(pub_date_str)
-            announcement_date = dt.strftime("%Y-%m-%d")
-        except Exception:
-            announcement_date = None
+        ann_d = parse_rss_pubdate_to_announcement(pub_date_str)
+        announcement_date = ann_d.isoformat() if ann_d else None
 
     papers: list[dict[str, Any]] = []
     for item in channel.findall("item"):
@@ -189,15 +208,109 @@ def _fetch_atom_recent(client: httpx.Client, categories: list[str], max_results:
     return _parse_atom_feed(resp.text)
 
 
+def _fetch_atom_by_window(
+    client: httpx.Client,
+    categories: list[str],
+    start_utc: datetime,
+    end_utc: datetime,
+    max_results: int = 100,
+) -> list[dict[str, Any]]:
+    if not categories:
+        return []
+    cat_query = " OR ".join(f"cat:{c}" for c in categories)
+    window_str = f"[{start_utc.strftime('%Y%m%d%H%M')} TO {end_utc.strftime('%Y%m%d%H%M')}]"
+    search_query = f"({cat_query}) AND submittedDate:{window_str}"
+    resp = client.get(
+        "https://export.arxiv.org/api/query",
+        params={
+            "search_query": search_query,
+            "sortBy": "submittedDate",
+            "sortOrder": "descending",
+            "max_results": max_results,
+        },
+    )
+    resp.raise_for_status()
+    papers = _parse_atom_feed(resp.text)
+    for p in papers:
+        p["announce_type"] = "historical"
+        p["source"] = "arxiv_api_historical"
+    return papers
+
+
+def _validate_target_date(target_date: str) -> tuple[date | None, str | None]:
+    try:
+        target_d = parse_iso_date(target_date)
+    except ValueError as exc:
+        return None, str(exc)
+
+    if not is_arxiv_announcement_day(target_d):
+        prev_d = previous_arxiv_announcement_date(target_d)
+        return (
+            None,
+            (
+                f"{target_d.isoformat()} is a Friday/Saturday in US Eastern Time "
+                "(arXiv only announces Sun–Thu at 8pm ET). "
+                f"Nearest prior announcement date: {prev_d.isoformat()}."
+            ),
+        )
+
+    latest_d = latest_arxiv_announcement_date()
+    if target_d > latest_d:
+        return (
+            None,
+            (
+                f"{target_d.isoformat()} has not been announced yet "
+                f"(latest announcement in America/New_York is {latest_d.isoformat()} 8pm)."
+            ),
+        )
+    return target_d, None
+
+
 def check_arxiv_updates(
     primary_categories: list[str],
     state: dict[str, Any],
     force: bool = False,
+    target_date: str | None = None,
+    existing_digest_dates: set[str] | list[str] | None = None,
 ) -> dict[str, Any]:
     """Check whether arXiv has posted a new announcement batch since last run."""
     seen_ids = set(state.get("seen_arxiv_ids") or [])
     last_date = state.get("last_announcement_date")
     cats = primary_categories or ["cond-mat.str-el"]
+    archived_dates = {
+        str(d).strip() for d in (existing_digest_dates or []) if str(d).strip()
+    }
+
+    if target_date is not None and str(target_date).strip() != "":
+        target_d, err = _validate_target_date(str(target_date))
+        if err or target_d is None:
+            return {
+                "ok": False,
+                "has_updates": False,
+                "forced": bool(force),
+                "historical_mode": True,
+                "already_archived": False,
+                "announcement_date": str(target_date).strip(),
+                "last_announcement_date": last_date,
+                "error": err,
+                "reason": err,
+            }
+        meta = announcement_meta(target_d.isoformat())
+        latest_d = latest_arxiv_announcement_date()
+        return {
+            "ok": True,
+            "has_updates": True,
+            "forced": True,
+            "historical_mode": target_d != latest_d,
+            "already_archived": target_d.isoformat() in archived_dates,
+            **meta,
+            "last_announcement_date": last_date,
+            "rss_total": 0,
+            "new_unseen_count": 0,
+            "sample_ids": [],
+            "errors": [],
+            "reason": f"Target announcement date {meta['announcement_display']} is valid.",
+        }
 
     all_rss: list[dict[str, Any]] = []
     announcement_date: str | None = None
@@ -221,23 +334,33 @@ def check_arxiv_updates(
     unseen = [p for p in fresh_candidates if p["arxiv_id"] not in seen_ids]
 
     if force:
+        effective_date = announcement_date or latest_arxiv_announcement_date().isoformat()
+        meta = announcement_meta(effective_date)
         return {
+            "ok": True,
             "has_updates": True,
             "forced": True,
-            "announcement_date": announcement_date or datetime.now(timezone.utc).strftime("%Y-%m-%d"),
+            "historical_mode": False,
+            "already_archived": effective_date in archived_dates,
+            **meta,
             "last_announcement_date": last_date,
             "rss_total": len(all_rss),
             "new_unseen_count": len(unseen),
             "sample_ids": [p["arxiv_id"] for p in unseen[:5]],
             "errors": errors,
-            "reason": "Forced run requested (will fall back to recent arXiv API papers if RSS is empty on weekends/holidays).",
+            "reason": "Forced run requested (will fall back to arXiv Atom API if RSS is empty on weekends/holidays).",
         }
 
     if not fresh_candidates:
+        extra_meta = announcement_meta(announcement_date) if announcement_date else {}
         return {
+            "ok": True,
             "has_updates": False,
             "forced": False,
+            "historical_mode": False,
+            "already_archived": bool(announcement_date and announcement_date in archived_dates),
             "announcement_date": announcement_date,
+            **extra_meta,
             "last_announcement_date": last_date,
             "rss_total": len(all_rss),
             "new_unseen_count": 0,
@@ -246,23 +369,52 @@ def check_arxiv_updates(
             "reason": "arXiv RSS feed has no new announcements today (typical on weekends or arXiv holidays).",
         }
 
-    if not unseen and announcement_date and announcement_date == last_date:
+    if announcement_date and announcement_date in archived_dates:
+        meta = announcement_meta(announcement_date)
         return {
+            "ok": True,
             "has_updates": False,
             "forced": False,
-            "announcement_date": announcement_date,
+            "historical_mode": False,
+            "already_archived": True,
+            **meta,
+            "last_announcement_date": last_date,
+            "rss_total": len(all_rss),
+            "new_unseen_count": len(unseen),
+            "sample_ids": [],
+            "errors": errors,
+            "reason": (
+                f"Digest for {meta['announcement_display']} already exists "
+                "(e.g., generated manually); skipping automatic run."
+            ),
+        }
+
+    if not unseen and announcement_date and announcement_date == last_date:
+        meta = announcement_meta(announcement_date)
+        return {
+            "ok": True,
+            "has_updates": False,
+            "forced": False,
+            "historical_mode": False,
+            "already_archived": False,
+            **meta,
             "last_announcement_date": last_date,
             "rss_total": len(all_rss),
             "new_unseen_count": 0,
             "sample_ids": [],
             "errors": errors,
-            "reason": f"Announcement batch for {announcement_date} has already been processed.",
+            "reason": f"Announcement batch for {meta['announcement_display']} has already been processed.",
         }
 
+    effective_date = announcement_date or latest_arxiv_announcement_date().isoformat()
+    meta = announcement_meta(effective_date)
     return {
+        "ok": True,
         "has_updates": len(unseen) > 0,
         "forced": False,
-        "announcement_date": announcement_date or datetime.now(timezone.utc).strftime("%Y-%m-%d"),
+        "historical_mode": False,
+        "already_archived": False,
+        **meta,
         "last_announcement_date": last_date,
         "rss_total": len(all_rss),
         "new_unseen_count": len(unseen),
@@ -270,7 +422,7 @@ def check_arxiv_updates(
         "errors": errors,
         "reason": (
             f"Found {len(unseen)} unseen papers in {', '.join(cats)} "
-            f"(announcement date: {announcement_date or 'today'})."
+            f"(announcement: {meta['announcement_display']})."
             if unseen
             else "No unseen papers found."
         ),
@@ -360,6 +512,7 @@ def _fetch_tier3_candidates(
     client: httpx.Client,
     max_items: int = 20,
     sources: list[str] | None = None,
+    target_date: date | None = None,
 ) -> list[dict[str, Any]]:
     """Fetch cross-field high-signal landmark/trending papers from external feeds."""
     enabled_sources = (
@@ -376,43 +529,61 @@ def _fetch_tier3_candidates(
     # 1. HuggingFace Daily Papers (curated + community upvoted)
     if "huggingface_daily" in enabled_sources:
         try:
-            resp = client.get("https://huggingface.co/api/daily_papers", timeout=15.0)
-            if resp.status_code == 200:
-                data = resp.json()
-                if isinstance(data, list):
-                    for entry in data:
-                        paper = entry.get("paper") or {}
-                        arxiv_id = _extract_id(str(paper.get("id") or ""))
-                        if not arxiv_id or arxiv_id in seen:
-                            continue
-                        seen.add(arxiv_id)
-                        upvotes = int(paper.get("upvotes") or 0)
-                        title = _clean_text(paper.get("title") or entry.get("title"))
-                        abstract = _clean_text(paper.get("summary") or entry.get("summary"))
-                        authors = [
-                            a.get("name", "")
-                            for a in (paper.get("authors") or [])[:6]
-                            if isinstance(a, dict) and a.get("name")
-                        ]
-                        candidates.append(
-                            {
-                                "arxiv_id": arxiv_id,
-                                "title": title,
-                                "abstract": abstract[:700],
-                                "authors": authors,
-                                "categories": ["cross-field / AI-ML"],
-                                "primary_category": "cs.AI/ML",
-                                "signal_source": "HuggingFace Daily Papers",
-                                "upvotes": upvotes,
-                                "arxiv_url": f"https://arxiv.org/abs/{arxiv_id}",
-                                "pdf_url": f"https://arxiv.org/pdf/{arxiv_id}",
-                            }
-                        )
+            data: Any = None
+            if target_date is not None:
+                for qdate in (
+                    mailing_date_for_announcement(target_date).isoformat(),
+                    target_date.isoformat(),
+                ):
+                    resp = client.get(
+                        "https://huggingface.co/api/daily_papers",
+                        params={"date": qdate},
+                        timeout=15.0,
+                    )
+                    if resp.status_code == 200:
+                        parsed = resp.json()
+                        if isinstance(parsed, list) and parsed:
+                            data = parsed
+                            break
+            else:
+                resp = client.get("https://huggingface.co/api/daily_papers", timeout=15.0)
+                if resp.status_code == 200:
+                    data = resp.json()
+
+            if isinstance(data, list):
+                for entry in data:
+                    paper = entry.get("paper") or {}
+                    arxiv_id = _extract_id(str(paper.get("id") or ""))
+                    if not arxiv_id or arxiv_id in seen:
+                        continue
+                    seen.add(arxiv_id)
+                    upvotes = int(paper.get("upvotes") or 0)
+                    title = _clean_text(paper.get("title") or entry.get("title"))
+                    abstract = _clean_text(paper.get("summary") or entry.get("summary"))
+                    authors = [
+                        a.get("name", "")
+                        for a in (paper.get("authors") or [])[:6]
+                        if isinstance(a, dict) and a.get("name")
+                    ]
+                    candidates.append(
+                        {
+                            "arxiv_id": arxiv_id,
+                            "title": title,
+                            "abstract": abstract[:700],
+                            "authors": authors,
+                            "categories": ["cross-field / AI-ML"],
+                            "primary_category": "cs.AI/ML",
+                            "signal_source": "HuggingFace Daily Papers",
+                            "upvotes": upvotes,
+                            "arxiv_url": f"https://arxiv.org/abs/{arxiv_id}",
+                            "pdf_url": f"https://arxiv.org/pdf/{arxiv_id}",
+                        }
+                    )
         except Exception:
             pass
 
-    # 2. AlphaXiv trending / hot papers (best-effort)
-    if "alphaxiv_trending" in enabled_sources:
+    # 2. AlphaXiv trending / hot papers (live-only; skipped for historical dates)
+    if "alphaxiv_trending" in enabled_sources and target_date is None:
         try:
             resp = client.get(
                 "https://api.alphaxiv.org/papers/v3/feed",
@@ -459,6 +630,7 @@ def fetch_daily_candidates(
     state: dict[str, Any],
     *,
     force: bool = False,
+    target_date: str | None = None,
     max_tier1: int = 75,
     max_tier2: int = 50,
     max_tier3: int = 18,
@@ -470,6 +642,33 @@ def fetch_daily_candidates(
     tier3_enabled = bool(arxiv_cfg.get("tier3_enabled", True))
     seen_ids = set(state.get("seen_arxiv_ids") or [])
 
+    clean_target_date = str(target_date).strip() if target_date is not None else ""
+    target_d: date | None = None
+    is_historical = False
+    if clean_target_date:
+        target_d, err = _validate_target_date(clean_target_date)
+        if err or target_d is None:
+            return {
+                "ok": False,
+                "error": err,
+                "announcement_date": clean_target_date,
+                "historical_mode": True,
+                "used_fallback_api": False,
+                "counts": {
+                    "tier1_total": 0,
+                    "tier1_returned": 0,
+                    "tier2_total": 0,
+                    "tier2_returned": 0,
+                    "tier3_returned": 0,
+                },
+                "all_seen_candidate_ids": [],
+                "tier1_candidates": [],
+                "tier2_candidates": [],
+                "tier3_candidates": [],
+                "warnings": [err] if err else [],
+            }
+        is_historical = target_d != latest_arxiv_announcement_date()
+
     term_weights = _build_profile_term_weights(
         zotero_items,
         publications,
@@ -477,63 +676,146 @@ def fetch_daily_candidates(
         config.get("weights") or {},
     )
 
-    announcement_date: str | None = None
+    announcement_date: str | None = target_d.isoformat() if target_d else None
     tier1_map: dict[str, dict[str, Any]] = {}
     tier2_map: dict[str, dict[str, Any]] = {}
     used_fallback_api = False
+    submission_window_info: dict[str, str] | None = None
     warnings: list[str] = []
+    ignore_seen = force or (target_d is not None)
 
     with httpx.Client(timeout=25.0, headers={"User-Agent": USER_AGENT}, follow_redirects=True) as client:
-        # Tier 1 from RSS
-        for cat in primary_cats:
-            try:
-                ann_date, items = _fetch_rss_category(client, cat)
-                if ann_date and not announcement_date:
-                    announcement_date = ann_date
-                for p in items:
-                    if p.get("announce_type") == "replace":
-                        continue
-                    if not force and p["arxiv_id"] in seen_ids:
-                        continue
-                    tier1_map.setdefault(p["arxiv_id"], p)
-            except Exception as exc:
-                warnings.append(f"Tier1 RSS {cat}: {exc}")
+        if target_d is not None:
+            target_iso = target_d.isoformat()
+            # If user targeted the latest announcement day, try matching live RSS first
+            if not is_historical:
+                for cat in primary_cats:
+                    try:
+                        ann_date, items = _fetch_rss_category(client, cat)
+                        if ann_date == target_iso:
+                            for p in items:
+                                if p.get("announce_type") == "replace":
+                                    continue
+                                tier1_map.setdefault(p["arxiv_id"], p)
+                    except Exception as exc:
+                        warnings.append(f"Tier1 RSS {cat}: {exc}")
+                if tier1_map and secondary_cats:
+                    for cat in secondary_cats:
+                        try:
+                            ann_date, items = _fetch_rss_category(client, cat)
+                            if ann_date == target_iso:
+                                for p in items:
+                                    if p.get("announce_type") == "replace":
+                                        continue
+                                    aid = p["arxiv_id"]
+                                    if aid not in tier1_map:
+                                        tier2_map.setdefault(aid, p)
+                        except Exception as exc:
+                            warnings.append(f"Tier2 RSS {cat}: {exc}")
 
-        # Fallback to Atom API if RSS empty and force=True (e.g. weekend test run)
-        if not tier1_map and force:
-            used_fallback_api = True
-            try:
-                for p in _fetch_atom_recent(client, primary_cats, max_results=50):
-                    tier1_map.setdefault(p["arxiv_id"], p)
-            except Exception as exc:
-                warnings.append(f"Tier1 Atom fallback: {exc}")
+            # Historical date or latest RSS miss: query arXiv Atom API by exact ET cutoff window
+            if not tier1_map:
+                used_fallback_api = True
+                start_utc, end_utc = submission_window_utc(target_d)
+                submission_window_info = {
+                    "start_utc": start_utc.isoformat(),
+                    "end_utc": end_utc.isoformat(),
+                }
+                try:
+                    for p in _fetch_atom_by_window(
+                        client, primary_cats, start_utc, end_utc, max_results=max(max_tier1, 100)
+                    ):
+                        tier1_map.setdefault(p["arxiv_id"], p)
+                except Exception as exc:
+                    warnings.append(f"Tier1 historical Atom query ({target_iso}): {exc}")
 
-        # Tier 2 from RSS (secondary categories)
-        for cat in secondary_cats:
-            try:
-                ann_date, items = _fetch_rss_category(client, cat)
-                if ann_date and not announcement_date:
-                    announcement_date = ann_date
-                for p in items:
-                    if p.get("announce_type") == "replace":
-                        continue
-                    aid = p["arxiv_id"]
-                    if aid in tier1_map:
-                        continue
-                    if not force and aid in seen_ids:
-                        continue
-                    tier2_map.setdefault(aid, p)
-            except Exception as exc:
-                warnings.append(f"Tier2 RSS {cat}: {exc}")
+                if secondary_cats and not tier2_map:
+                    try:
+                        for p in _fetch_atom_by_window(
+                            client, secondary_cats, start_utc, end_utc, max_results=max(max_tier2, 80)
+                        ):
+                            if p["arxiv_id"] not in tier1_map:
+                                tier2_map.setdefault(p["arxiv_id"], p)
+                    except Exception as exc:
+                        warnings.append(f"Tier2 historical Atom query ({target_iso}): {exc}")
 
-        if not tier2_map and force and secondary_cats:
-            used_fallback_api = True
-            try:
-                for p in _fetch_atom_recent(client, secondary_cats[:5], max_results=45):
-                    if p["arxiv_id"] not in tier1_map:
-                        tier2_map.setdefault(p["arxiv_id"], p)
-            except Exception as exc:
-                warnings.append(f"Tier2 Atom fallback: {exc}")
+            if not tier1_map and not tier2_map:
+                warnings.append(
+                    f"No submissions found for {target_iso} in the configured categories "
+                    "(this date may have been an arXiv holiday or had no matching submissions)."
+                )
+        else:
+            # Standard run: Tier 1 from RSS
+            for cat in primary_cats:
+                try:
+                    ann_date, items = _fetch_rss_category(client, cat)
+                    if ann_date and not announcement_date:
+                        announcement_date = ann_date
+                    for p in items:
+                        if p.get("announce_type") == "replace":
+                            continue
+                        if not ignore_seen and p["arxiv_id"] in seen_ids:
+                            continue
+                        tier1_map.setdefault(p["arxiv_id"], p)
+                except Exception as exc:
+                    warnings.append(f"Tier1 RSS {cat}: {exc}")
+
+            # Fallback to Atom API if RSS empty and force=True (e.g. weekend test run)
+            if not tier1_map and force:
+                used_fallback_api = True
+                fallback_day = latest_arxiv_announcement_date()
+                start_utc, end_utc = submission_window_utc(fallback_day)
+                try:
+                    window_items = _fetch_atom_by_window(
+                        client, primary_cats, start_utc, end_utc, max_results=max(max_tier1, 75)
+                    )
+                    if window_items:
+                        submission_window_info = {
+                            "start_utc": start_utc.isoformat(),
+                            "end_utc": end_utc.isoformat(),
+                        }
+                        for p in window_items:
+                            tier1_map.setdefault(p["arxiv_id"], p)
+                    else:
+                        for p in _fetch_atom_recent(client, primary_cats, max_results=50):
+                            tier1_map.setdefault(p["arxiv_id"], p)
+                except Exception as exc:
+                    warnings.append(f"Tier1 Atom fallback: {exc}")
+
+            # Tier 2 from RSS (secondary categories)
+            for cat in secondary_cats:
+                try:
+                    ann_date, items = _fetch_rss_category(client, cat)
+                    if ann_date and not announcement_date:
+                        announcement_date = ann_date
+                    for p in items:
+                        if p.get("announce_type") == "replace":
+                            continue
+                        aid = p["arxiv_id"]
+                        if aid in tier1_map:
+                            continue
+                        if not ignore_seen and aid in seen_ids:
+                            continue
+                        tier2_map.setdefault(aid, p)
+                except Exception as exc:
+                    warnings.append(f"Tier2 RSS {cat}: {exc}")
+
+            if not tier2_map and force and secondary_cats:
+                used_fallback_api = True
+                fallback_day = latest_arxiv_announcement_date()
+                start_utc, end_utc = submission_window_utc(fallback_day)
+                try:
+                    window_items = _fetch_atom_by_window(
+                        client, secondary_cats[:5], start_utc, end_utc, max_results=max(max_tier2, 60)
+                    )
+                    items_t2 = window_items if window_items else _fetch_atom_recent(
+                        client, secondary_cats[:5], max_results=45
+                    )
+                    for p in items_t2:
+                        if p["arxiv_id"] not in tier1_map:
+                            tier2_map.setdefault(p["arxiv_id"], p)
+                except Exception as exc:
+                    warnings.append(f"Tier2 Atom fallback: {exc}")
 
         # Tier 3 external high-signal cross-field papers
         tier3_list: list[dict[str, Any]] = []
@@ -544,12 +826,13 @@ def fetch_daily_candidates(
                 client,
                 max_items=max_tier3 + 10,
                 sources=sources_arg,
+                target_date=target_d if is_historical else None,
             )
             for p in raw_t3:
                 aid = p["arxiv_id"]
                 if aid in tier1_map or aid in tier2_map:
                     continue
-                if not force and aid in seen_ids:
+                if not ignore_seen and aid in seen_ids:
                     continue
                 tier3_list.append(p)
                 if len(tier3_list) >= max_tier3:
@@ -568,8 +851,13 @@ def fetch_daily_candidates(
         p["abstract"] = p["abstract"][:800]
     tier2_list.sort(key=lambda x: x["lexical_hint_score"], reverse=True)
 
-    return {
-        "announcement_date": announcement_date or datetime.now(timezone.utc).strftime("%Y-%m-%d"),
+    effective_date = announcement_date or latest_arxiv_announcement_date().isoformat()
+    meta = announcement_meta(effective_date)
+
+    result: dict[str, Any] = {
+        "ok": True,
+        **meta,
+        "historical_mode": is_historical,
         "used_fallback_api": used_fallback_api,
         "counts": {
             "tier1_total": len(tier1_list),
@@ -587,6 +875,11 @@ def fetch_daily_candidates(
         "tier3_candidates": tier3_list,
         "warnings": warnings,
     }
+    if target_d is not None:
+        result["target_date_requested"] = target_d.isoformat()
+    if submission_window_info is not None:
+        result["submission_window_utc"] = submission_window_info
+    return result
 
 
 def fetch_paper_details(arxiv_id: str, include_html_excerpt: bool = True) -> dict[str, Any]:

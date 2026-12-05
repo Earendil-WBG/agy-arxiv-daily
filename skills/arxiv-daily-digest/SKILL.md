@@ -9,14 +9,20 @@ This skill powers both the scheduled automation and on-demand manual runs / pape
 
 ## Mode 1: Generate Daily Digest
 
+### arXiv Canonical Timezone & Announcement Schedule
+- arXiv publishes new announcement batches **Sunday through Thursday at 20:00 (8pm) US Eastern Time (`America/New_York`)**, which is `UTC-5` during Standard Time (EST) and `UTC-4` during Daylight Saving Time (EDT). There are **no announcements on Friday or Saturday (ET)**.
+- All digest `date` and `announcement_date` values are normalized to this `YYYY-MM-DD` US Eastern announcement date (regardless of the user's local timezone).
+
 Follow these exact steps:
 
 1. **Check for arXiv Updates First**:
-   - Call `check_arxiv_updates(force=false)` (use `force=true` only when the user explicitly requests a forced/preview run on a weekend or holiday).
-   - If `has_updates` is `false` and `force` is `false`, do **not** generate a duplicate digest. Reply concisely with the reason (e.g., arXiv did not publish new announcements today, or today's batch was already processed) and stop.
+   - Call `check_arxiv_updates(force=false)` (or `check_arxiv_updates(force=true, target_date="YYYY-MM-DD")` when the user requests a specific historical or manual announcement date).
+   - Use `force=true` only when the user explicitly requests a forced/preview run on a weekend or holiday, or a manual/historical regeneration.
+   - Note: when `force=false`, `check_arxiv_updates` also returns `has_updates: false` (`already_archived: true`) if a digest for that announcement batch already exists on disk (e.g. generated manually), so scheduled runs skip duplicate generation automatically.
+   - If `has_updates` is `false` and `force` is `false` (or if `ok` is `false` for an invalid `target_date`), do **not** generate a duplicate or invalid digest. Reply concisely with `reason` and stop.
 
 2. **Fetch Candidates & Weighted Research Profile**:
-   - Call `fetch_daily_candidates(force=...)`.
+   - Call `fetch_daily_candidates(force=..., target_date=...)` (omit `target_date` for standard daily runs; pass `target_date="YYYY-MM-DD"` in `America/New_York` for historical backfill or specific-date regeneration).
    - Inspect `profile`:
      - `weights`: relative weights for `zotero`, `publications`, `current_research`.
      - `arxiv_config`: user's configured `primary_categories`, `secondary_categories`, `tier3_enabled`, and `tier3_sources`.
@@ -24,7 +30,8 @@ Follow these exact steps:
      - `zotero`: user's Zotero collections and recent papers.
      - `publications`: user's past publications.
      - `current_research`: user's editable current research markdown (including negative filters / directions to down-weight).
-   - Inspect `candidates`: `tier1_candidates`, `tier2_candidates`, `tier3_candidates`, `announcement_date`, `all_seen_candidate_ids`.
+   - Inspect `candidates`: `tier1_candidates`, `tier2_candidates`, `tier3_candidates`, `announcement_date`, `announcement_at`, `announcement_timezone`, `announcement_utc_offset`, `historical_mode`, `all_seen_candidate_ids`.
+   - When building the digest JSON, set `"date"` and `"announcement_date"` to `candidates.announcement_date`, and copy `"announcement_at"`, `"announcement_timezone"`, and `"announcement_utc_offset"` from `candidates`.
 
 3. **Curate, Score, and Attribute Papers**:
    - **Briefing (`briefing`)**: Write a cohesive Chinese executive summary respecting `output_preferences.briefing_words_min`–`briefing_words_max` characters (default 200–400) covering: (a) today's main themes across `arxiv_config.primary_categories`, (b) the 2–3 most actionable papers directly connected to the user's research, and (c) the top cross-field highlight if any.
@@ -62,7 +69,7 @@ Follow these exact steps:
    - Include `"seen_candidate_ids": <candidates.all_seen_candidate_ids>` in the top-level digest object so subsequent runs skip already-evaluated papers.
 
 4. **Persist & Present**:
-   - Call `save_daily_digest(digest=..., mark_seen=True, conversation_id="<your Conversation ID>")` (pass `conversation_id` when available so Antigravity token usage is recorded alongside the digest).
+   - Call `save_daily_digest(digest=..., mark_seen=..., conversation_id="<your Conversation ID>")` (set `mark_seen=False` when `candidates.historical_mode` is `true` so historical backfills do not perturb the daily cursor; otherwise `mark_seen=True`; pass `conversation_id` when available so Antigravity token usage is recorded alongside the digest).
    - Call `open_arxiv_daily(date=<digest.date>)` to render the interactive reader UI.
    - Provide a concise chat summary (briefing + paper count per tier) so the user can skim right in the conversation or open the full **arXiv Daily** panel.
 

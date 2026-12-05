@@ -1,4 +1,5 @@
 import React, { useMemo, useState } from 'react';
+import { formatArxivDateOption } from '../arxivDate';
 import {
   COMMON_ARXIV_CATEGORIES,
   COMMON_TIMEZONES,
@@ -1113,7 +1114,7 @@ export function SettingsTab({
                 }))
               }
             >
-              <option value="daily">每天（arXiv 周末无更新时会自动跳过）</option>
+              <option value="daily">每天（arXiv 周五/周六 ET 休刊无更新时会自动跳过）</option>
               <option value="weekdays">仅工作日（周一至周五 Mon–Fri）</option>
             </select>
           </label>
@@ -1156,7 +1157,9 @@ export function SettingsTab({
           </div>
           <div className="meta-item">
             <span className="meta-label">最近处理公告日</span>
-            <span className="meta-value">{state?.last_announcement_date || '暂无'}</span>
+            <span className="meta-value">
+              {state?.last_announcement_date ? formatArxivDateOption(state.last_announcement_date) : '暂无'}
+            </span>
           </div>
           <div className="meta-item">
             <span className="meta-label">最近运行时间</span>

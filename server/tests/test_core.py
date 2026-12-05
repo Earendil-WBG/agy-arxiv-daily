@@ -8,8 +8,10 @@ import sqlite3
 import sys
 import tempfile
 import unittest
+from datetime import date, datetime, timezone
 from pathlib import Path
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
+from zoneinfo import ZoneInfo
 
 SERVER_DIR = Path(__file__).resolve().parent.parent
 if str(SERVER_DIR) not in sys.path:
@@ -21,6 +23,14 @@ from arxiv_fetcher import (  # noqa: E402
     _lexical_score,
     _parse_atom_feed,
     _parse_rss_feed,
+    check_arxiv_updates,
+    fetch_daily_candidates,
+)
+from arxiv_time import (  # noqa: E402
+    announcement_meta,
+    latest_arxiv_announcement_date,
+    parse_rss_pubdate_to_announcement,
+    submission_window_utc,
 )
 from storage import (  # noqa: E402
     Storage,
@@ -409,7 +419,8 @@ class TestArxivParsers(unittest.TestCase):
         </rss>
         """
         ann_date, papers = _parse_rss_feed(sample_rss, "cond-mat.str-el")
-        self.assertEqual(ann_date, "2026-12-04")
+        # Fri, 04 Dec 2026 05:00:00 GMT == Fri 00:00 EST -> Thursday 2026-12-03 8pm (UTC-5) announcement
+        self.assertEqual(ann_date, "2026-12-03")
         self.assertEqual(len(papers), 1)
         self.assertEqual(papers[0]["arxiv_id"], "2612.09999")
         self.assertEqual(papers[0]["announce_type"], "new")
@@ -892,6 +903,305 @@ class TestUsageTracker(unittest.TestCase):
             self.assertEqual(saved["tiers"]["tier1"][0]["feedback"], "down")
             self.assertNotIn("token_usage", saved["stats"])
             self.assertNotIn("conversation_id", saved)
+
+
+class TestArxivTimeAndHistoricalFetch(unittest.TestCase):
+    def test_announcement_meta_est_edt_and_dst_boundaries(self) -> None:
+        winter = announcement_meta("2026-12-03")
+        self.assertEqual(winter["announcement_utc_offset"], "UTC-5")
+        self.assertEqual(winter["announcement_at"], "2026-12-03T20:00:00-05:00")
+        self.assertEqual(winter["announcement_display"], "2026-12-03 8pm (UTC-5)")
+        self.assertEqual(winter["date_option_label"], "2026-12-03 (UTC-5)")
+        self.assertTrue(winter["is_announcement_day"])
+
+        summer = announcement_meta("2026-07-01")
+        self.assertEqual(summer["announcement_utc_offset"], "UTC-4")
+        self.assertEqual(summer["announcement_at"], "2026-07-01T20:00:00-04:00")
+        self.assertEqual(summer["announcement_display"], "2026-07-01 8pm (UTC-4)")
+        self.assertEqual(summer["date_option_label"], "2026-07-01 (UTC-4)")
+        self.assertTrue(summer["is_announcement_day"])
+
+        # 2026 US DST: starts Sun 2026-03-08 02:00 ET, ends Sun 2026-11-01 02:00 ET
+        spring_dst = announcement_meta("2026-03-08")
+        self.assertEqual(spring_dst["announcement_utc_offset"], "UTC-4")
+        fall_dst = announcement_meta("2026-11-01")
+        self.assertEqual(fall_dst["announcement_utc_offset"], "UTC-5")
+
+        friday = announcement_meta("2026-12-04")
+        self.assertFalse(friday["is_announcement_day"])
+
+    def test_rss_pubdate_mapping_and_latest_announcement(self) -> None:
+        # Midnight EST -> previous evening's announcement
+        self.assertEqual(
+            parse_rss_pubdate_to_announcement("Fri, 04 Dec 2026 00:00:00 -0500"),
+            date(2026, 12, 3),
+        )
+        # Midnight EDT -> previous evening's announcement (Sunday 2026-07-05)
+        self.assertEqual(
+            parse_rss_pubdate_to_announcement("Mon, 06 Jul 2026 00:00:00 -0400"),
+            date(2026, 7, 5),
+        )
+        # Direct 20:00 ET pubDate stays same day
+        self.assertEqual(
+            parse_rss_pubdate_to_announcement("Thu, 03 Dec 2026 20:00:00 -0500"),
+            date(2026, 12, 3),
+        )
+
+        # Thursday 19:59 ET -> Wednesday; Thursday 20:00 ET -> Thursday
+        et = ZoneInfo("America/New_York")
+        self.assertEqual(
+            latest_arxiv_announcement_date(datetime(2026, 12, 3, 19, 59, tzinfo=et)),
+            date(2026, 12, 2),
+        )
+        self.assertEqual(
+            latest_arxiv_announcement_date(datetime(2026, 12, 3, 20, 0, tzinfo=et)),
+            date(2026, 12, 3),
+        )
+        # Friday & Saturday -> Thursday; Sunday 19:59 ET -> Thursday; Sunday 20:00 ET -> Sunday
+        self.assertEqual(
+            latest_arxiv_announcement_date(datetime(2026, 12, 4, 23, 0, tzinfo=et)),
+            date(2026, 12, 3),
+        )
+        self.assertEqual(
+            latest_arxiv_announcement_date(datetime(2026, 12, 5, 15, 0, tzinfo=et)),
+            date(2026, 12, 3),
+        )
+        self.assertEqual(
+            latest_arxiv_announcement_date(datetime(2026, 12, 6, 19, 59, tzinfo=et)),
+            date(2026, 12, 3),
+        )
+        self.assertEqual(
+            latest_arxiv_announcement_date(datetime(2026, 12, 6, 20, 0, tzinfo=et)),
+            date(2026, 12, 6),
+        )
+        # Asia/Shanghai morning (Fri 10:00 UTC+8 == Thu 21:00 EST) -> Thursday 2026-12-03
+        sh = ZoneInfo("Asia/Shanghai")
+        self.assertEqual(
+            latest_arxiv_announcement_date(datetime(2026, 12, 4, 10, 0, tzinfo=sh)),
+            date(2026, 12, 3),
+        )
+
+    def test_submission_windows_all_weekdays_est_and_edt(self) -> None:
+        # Sun 2026-12-06 (EST) -> Thu Dec 03 14:00 EST (19:00 UTC) .. Fri Dec 04 14:00 EST (19:00 UTC)
+        s_sun, e_sun = submission_window_utc(date(2026, 12, 6))
+        self.assertEqual((s_sun.isoformat(), e_sun.isoformat()), ("2026-12-03T19:00:00+00:00", "2026-12-04T19:00:00+00:00"))
+
+        # Mon 2026-12-07 (EST) -> Fri Dec 04 14:00 EST .. Mon Dec 07 14:00 EST
+        s_mon, e_mon = submission_window_utc(date(2026, 12, 7))
+        self.assertEqual((s_mon.isoformat(), e_mon.isoformat()), ("2026-12-04T19:00:00+00:00", "2026-12-07T19:00:00+00:00"))
+
+        # Tue/Wed/Thu (EST)
+        s_tue, e_tue = submission_window_utc(date(2026, 12, 8))
+        self.assertEqual((s_tue.isoformat(), e_tue.isoformat()), ("2026-12-07T19:00:00+00:00", "2026-12-08T19:00:00+00:00"))
+        s_wed, e_wed = submission_window_utc(date(2026, 12, 9))
+        self.assertEqual((s_wed.isoformat(), e_wed.isoformat()), ("2026-12-08T19:00:00+00:00", "2026-12-09T19:00:00+00:00"))
+        s_thu, e_thu = submission_window_utc(date(2026, 12, 10))
+        self.assertEqual((s_thu.isoformat(), e_thu.isoformat()), ("2026-12-09T19:00:00+00:00", "2026-12-10T19:00:00+00:00"))
+
+        # EDT summer day: Wed 2026-07-01 -> Tue Jun 30 14:00 EDT (18:00 UTC) .. Wed Jul 01 14:00 EDT (18:00 UTC)
+        s_edt, e_edt = submission_window_utc(date(2026, 7, 1))
+        self.assertEqual((s_edt.isoformat(), e_edt.isoformat()), ("2026-06-30T18:00:00+00:00", "2026-07-01T18:00:00+00:00"))
+
+        # Fri/Sat rejected
+        with self.assertRaises(ValueError):
+            submission_window_utc(date(2026, 12, 4))
+        with self.assertRaises(ValueError):
+            submission_window_utc(date(2026, 12, 5))
+
+    def test_historical_fetch_and_validation_with_mocked_http(self) -> None:
+        # Friday / Saturday / future rejected by check_arxiv_updates & fetch_daily_candidates
+        bad_fri = check_arxiv_updates(["cs.LG"], {}, force=True, target_date="2026-12-04")
+        self.assertFalse(bad_fri["ok"])
+        self.assertFalse(bad_fri["has_updates"])
+        self.assertIn("2026-12-03", bad_fri["reason"])
+
+        bad_future = fetch_daily_candidates(
+            {"arxiv": {"primary_categories": ["cs.LG"], "secondary_categories": []}},
+            [],
+            [],
+            "",
+            {},
+            force=True,
+            target_date="2099-01-04",
+        )
+        self.assertFalse(bad_future["ok"])
+        self.assertEqual(bad_future["tier1_candidates"], [])
+
+        sample_atom = """<?xml version="1.0" encoding="UTF-8"?>
+        <feed xmlns="http://www.w3.org/2005/Atom" xmlns:arxiv="http://arxiv.org/schemas/atom">
+          <entry>
+            <id>http://arxiv.org/abs/2611.01234v1</id>
+            <published>2026-11-10T16:30:00Z</published>
+            <title>Historical Paper Title</title>
+            <summary>Study of quantum spin liquid.</summary>
+            <author><name>Ada Lovelace</name></author>
+            <arxiv:primary_category term="cond-mat.str-el" />
+            <category term="cond-mat.str-el" />
+          </entry>
+        </feed>
+        """
+        hf_payload = [
+            {
+                "paper": {
+                    "id": "2611.99999",
+                    "title": "HF Landmark Paper",
+                    "summary": "Landmark summary",
+                    "upvotes": 88,
+                    "authors": [{"name": "Alan Turing"}],
+                }
+            }
+        ]
+        captured_calls: list[tuple[str, dict[str, object] | None]] = []
+
+        def fake_get(url: str, params: dict[str, object] | None = None, **_: object) -> MagicMock:
+            captured_calls.append((url, params))
+            resp = MagicMock()
+            resp.status_code = 200
+            resp.raise_for_status = MagicMock()
+            if "export.arxiv.org" in url:
+                resp.text = sample_atom
+            elif "huggingface.co" in url:
+                resp.json.return_value = hf_payload
+            return resp
+
+        mock_client = MagicMock()
+        mock_client.__enter__.return_value = mock_client
+        mock_client.__exit__.return_value = False
+        mock_client.get.side_effect = fake_get
+
+        with patch("arxiv_fetcher.httpx.Client", return_value=mock_client):
+            res = fetch_daily_candidates(
+                {
+                    "arxiv": {
+                        "primary_categories": ["cond-mat.str-el"],
+                        "secondary_categories": [],
+                        "tier3_enabled": True,
+                        "tier3_sources": ["huggingface_daily", "alphaxiv_trending"],
+                    }
+                },
+                [],
+                [],
+                "quantum spin liquid",
+                {"seen_arxiv_ids": ["2611.01234"]},  # should NOT be skipped for explicit target_date
+                force=True,
+                target_date="2026-11-10",  # Tue EST
+            )
+
+        self.assertTrue(res["ok"])
+        self.assertTrue(res["historical_mode"])
+        self.assertEqual(res["announcement_date"], "2026-11-10")
+        self.assertEqual(res["announcement_utc_offset"], "UTC-5")
+        self.assertEqual(res["announcement_display"], "2026-11-10 8pm (UTC-5)")
+        self.assertEqual(len(res["tier1_candidates"]), 1)
+        self.assertEqual(res["tier1_candidates"][0]["arxiv_id"], "2611.01234")
+        self.assertEqual(len(res["tier3_candidates"]), 1)
+        self.assertEqual(res["tier3_candidates"][0]["arxiv_id"], "2611.99999")
+
+        # Verify exact Atom window query and HF ?date=2026-11-11 (mailing day), and NO alphaxiv call
+        atom_calls = [p for u, p in captured_calls if "export.arxiv.org" in u]
+        self.assertEqual(len(atom_calls), 1)
+        assert atom_calls[0] is not None
+        self.assertIn("submittedDate:[202611091900 TO 202611101900]", str(atom_calls[0]["search_query"]))
+
+        hf_calls = [p for u, p in captured_calls if "huggingface.co" in u]
+        self.assertEqual(hf_calls, [{"date": "2026-11-11"}])
+        self.assertFalse(any("alphaxiv.org" in u for u, _ in captured_calls))
+
+    def test_storage_backfill_preserves_cursor_and_hydrates_legacy_meta(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            st = Storage(tmp)
+            st.update_state(announcement_date="2026-12-03", new_seen_ids=["2612.00001"])
+            # Saving an older historical date with mark_seen=True must not regress last_announcement_date
+            st.update_state(announcement_date="2026-11-10", new_seen_ids=["2611.00001"])
+            self.assertEqual(st.get_state()["last_announcement_date"], "2026-12-03")
+            # A newer announcement date DOES advance it
+            st.update_state(announcement_date="2026-12-06")
+            self.assertEqual(st.get_state()["last_announcement_date"], "2026-12-06")
+
+            # Legacy digest file without announcement_at / announcement_utc_offset gets backfilled in memory
+            legacy_path = st.digests_dir / "2026-07-01.json"
+            legacy_path.write_text(
+                json.dumps(
+                    {
+                        "date": "2026-07-01",
+                        "briefing": "Legacy EDT digest",
+                        "tiers": {"tier1": [], "tier2": [], "tier3": []},
+                        "stats": {},
+                    }
+                ),
+                encoding="utf-8",
+            )
+            loaded = st.get_digest("2026-07-01")
+            assert loaded is not None
+            self.assertEqual(loaded["date"], "2026-07-01")
+            self.assertEqual(loaded["announcement_utc_offset"], "UTC-4")
+            self.assertEqual(loaded["announcement_at"], "2026-07-01T20:00:00-04:00")
+            self.assertEqual(loaded["announcement_timezone"], "America/New_York")
+
+    def test_check_updates_skips_if_digest_already_archived(self) -> None:
+        sample_rss = """<?xml version="1.0" encoding="UTF-8"?>
+        <rss version="2.0" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:arxiv="http://arxiv.org/schemas/atom">
+          <channel>
+            <pubDate>Fri, 04 Dec 2026 00:00:00 -0500</pubDate>
+            <item>
+              <title>Unseen Cross-Listed Paper</title>
+              <link>https://arxiv.org/abs/2612.77777</link>
+              <description>arXiv:2612.77777 Announce Type: cross Abstract: Study of spin liquids.</description>
+              <category>cond-mat.str-el</category>
+              <arxiv:announce_type>cross</arxiv:announce_type>
+            </item>
+          </channel>
+        </rss>
+        """
+
+        def fake_get(url: str, **_: object) -> MagicMock:
+            resp = MagicMock()
+            resp.status_code = 200
+            resp.raise_for_status = MagicMock()
+            resp.text = sample_rss
+            return resp
+
+        mock_client = MagicMock()
+        mock_client.__enter__.return_value = mock_client
+        mock_client.__exit__.return_value = False
+        mock_client.get.side_effect = fake_get
+
+        with patch("arxiv_fetcher.httpx.Client", return_value=mock_client):
+            # Non-forced scheduled check skips when 2026-12-03 is already archived, even with unseen RSS items
+            skipped = check_arxiv_updates(
+                ["cond-mat.str-el"],
+                {"last_announcement_date": None, "seen_arxiv_ids": []},
+                force=False,
+                existing_digest_dates=["2026-12-03"],
+            )
+            self.assertTrue(skipped["ok"])
+            self.assertFalse(skipped["has_updates"])
+            self.assertTrue(skipped["already_archived"])
+            self.assertEqual(skipped["announcement_date"], "2026-12-03")
+            self.assertEqual(skipped["new_unseen_count"], 1)
+            self.assertIn("already exists", skipped["reason"])
+
+            # Without archived digest, non-forced run detects update
+            proceed = check_arxiv_updates(
+                ["cond-mat.str-el"],
+                {"last_announcement_date": None, "seen_arxiv_ids": []},
+                force=False,
+                existing_digest_dates=["2026-12-02"],
+            )
+            self.assertTrue(proceed["ok"])
+            self.assertTrue(proceed["has_updates"])
+            self.assertFalse(proceed["already_archived"])
+
+            # Forced manual regeneration still proceeds while reporting already_archived=True
+            forced = check_arxiv_updates(
+                ["cond-mat.str-el"],
+                {"last_announcement_date": "2026-12-03", "seen_arxiv_ids": ["2612.77777"]},
+                force=True,
+                existing_digest_dates=["2026-12-03"],
+            )
+            self.assertTrue(forced["ok"])
+            self.assertTrue(forced["has_updates"])
+            self.assertTrue(forced["already_archived"])
 
 
 if __name__ == "__main__":

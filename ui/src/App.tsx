@@ -4,10 +4,18 @@ import {
   applyDocumentTheme,
   applyHostStyleVariables,
 } from '@modelcontextprotocol/ext-apps';
+import { ManualDigestModal } from './components/ManualDigestModal';
 import { ProfileTab } from './components/ProfileTab';
 import { SettingsTab } from './components/SettingsTab';
+import {
+  formatArxivAnnouncementLabel,
+  formatArxivDateOption,
+  getArxivUtcOffset,
+  getLatestArxivAnnouncementDateStr,
+} from './arxivDate';
 import { DISCIPLINE_PRESETS, formatCategoriesLabel } from './presets';
 import type {
+  ArxivScheduleInfo,
   AutomationStatus,
   DigestData,
   DigestPaper,
@@ -129,7 +137,9 @@ export function AppView() {
   const [digest, setDigest] = useState<DigestData | null>(null);
   const [bookmarks, setBookmarks] = useState<DigestPaper[]>([]);
   const [initialConfig, setInitialConfig] = useState<ProfileConfig | null>(null);
+  const [arxivSchedule, setArxivSchedule] = useState<ArxivScheduleInfo | null>(null);
   const [loadingDigest, setLoadingDigest] = useState(false);
+  const [manualModalOpen, setManualModalOpen] = useState(false);
 
   // Filters & card states
   const [tierFilter, setTierFilter] = useState<TierFilter>('all');
@@ -147,6 +157,8 @@ export function AppView() {
   const toastTimerRef = useRef<number | null>(null);
 
   const activeConfig = profile?.config ?? initialConfig;
+  const latestAnnouncementDate =
+    arxivSchedule?.latest_announcement_date || getLatestArxivAnnouncementDateStr();
 
   const showToast = useCallback((msg: string) => {
     setToast(msg);
@@ -161,6 +173,7 @@ export function AppView() {
     if (payload.digest !== undefined) setDigest(payload.digest);
     if (Array.isArray(payload.bookmarks)) setBookmarks(payload.bookmarks);
     if (payload.config) setInitialConfig(payload.config);
+    if (payload.arxiv_schedule) setArxivSchedule(payload.arxiv_schedule);
     if (payload.server_capabilities?.can_create_conversation !== undefined) {
       setServerCanCreateChat(Boolean(payload.server_capabilities.can_create_conversation));
     }
@@ -367,42 +380,47 @@ export function AppView() {
     [activeConfig, canMessage, serverCanCreateChat, callTool, copyTextReliably, showToast],
   );
 
-  const handleRunManualDigest = useCallback(async () => {
-    const prompt =
-      '请立即使用 arxiv-daily-digest 技能执行一次 arXiv 每日摘要生成（若今日 arXiv 无更新可使用 force=true 拉取最新批次作为预览），保存后刷新 arXiv Daily 面板。';
-    const model = activeConfig?.models?.digest_model ?? '';
-    const app = appRef.current;
+  const handleRunManualDigest = useCallback(
+    async (targetDateStr: string, isLatest: boolean) => {
+      const offset = getArxivUtcOffset(targetDateStr);
+      const prompt = isLatest
+        ? `请立即使用 arxiv-daily-digest 技能生成最新公告日（${targetDateStr} 8pm ${offset}，America/New_York）的 arXiv 每日摘要：调用 fetch_daily_candidates(force=true, target_date="${targetDateStr}") 获取候选论文与研究画像，保留返回的 date / announcement_date / announcement_at / announcement_timezone / announcement_utc_offset 元数据，通过 save_daily_digest(digest=..., mark_seen=true) 保存后调用 open_arxiv_daily(date="${targetDateStr}") 刷新面板。`
+        : `请使用 arxiv-daily-digest 技能为历史公告日 ${targetDateStr} 8pm (${offset}, America/New_York) 补录/生成 arXiv 日报：调用 fetch_daily_candidates(force=true, target_date="${targetDateStr}") 按美东时间对应投稿截止窗口抓取该日论文，严格保留返回的 date / announcement_date / announcement_at / announcement_timezone / announcement_utc_offset 元数据，通过 save_daily_digest(digest=..., mark_seen=false) 保存（不覆盖最新进度游标），最后调用 open_arxiv_daily(date="${targetDateStr}") 刷新面板。`;
+      const model = activeConfig?.models?.digest_model ?? '';
+      const app = appRef.current;
 
-    if (app && canMessage) {
-      try {
-        await app.sendMessage({
-          role: 'user',
-          content: [{ type: 'text', text: prompt }],
+      if (app && canMessage) {
+        try {
+          await app.sendMessage({
+            role: 'user',
+            content: [{ type: 'text', text: prompt }],
+          });
+          showToast(`已请求 Agent 生成 ${targetDateStr} (${offset}) 日报`);
+          return;
+        } catch {
+          // fallback
+        }
+      }
+      if (serverCanCreateChat) {
+        const created = await callTool<{ ok?: boolean }>('app_start_new_chat', {
+          title: `arXiv Daily ${targetDateStr} (${offset}) 日报生成`,
+          prompt,
+          model,
         });
-        showToast('已请求 Agent 生成今日摘要');
-        return;
-      } catch {
-        // fallback
+        if (created?.ok) {
+          showToast(`已创建新对话生成 ${targetDateStr} (${offset}) 日报，请在左侧对话列表查看`);
+          return;
+        }
       }
-    }
-    if (serverCanCreateChat) {
-      const created = await callTool<{ ok?: boolean }>('app_start_new_chat', {
-        title: 'arXiv Daily 手动生成日报',
-        prompt,
-        model,
-      });
-      if (created?.ok) {
-        showToast('已创建新对话运行日报生成，请在左侧对话列表查看');
-        return;
+      const copied = await copyTextReliably(prompt);
+      if (copied) {
+        showToast('已复制运行指令到剪贴板，粘贴到任意对话即可触发');
+      } else {
+        showToast('请从弹窗复制运行指令');
       }
-    }
-    const copied = await copyTextReliably(prompt);
-    if (copied) {
-      showToast('已复制运行指令到剪贴板，粘贴到任意对话即可触发');
-    } else {
-      showToast('请从弹窗复制运行指令');
-    }
-  }, [activeConfig, canMessage, serverCanCreateChat, callTool, copyTextReliably, showToast]);
+    },
+    [activeConfig, canMessage, serverCanCreateChat, callTool, copyTextReliably, showToast],
+  );
 
   const handleToggleInteraction = useCallback(
     async (
@@ -873,7 +891,7 @@ export function AppView() {
             >
               {dates.map((d) => (
                 <option key={d} value={d}>
-                  {d}
+                  {formatArxivDateOption(d)}
                 </option>
               ))}
             </select>
@@ -910,8 +928,29 @@ export function AppView() {
             </button>
           </div>
 
-          <button type="button" className="btn" onClick={handleRunManualDigest} title="手动触发今日摘要">
-            ↻ 手动生成
+          <button
+            type="button"
+            className="btn"
+            onClick={() => setManualModalOpen(true)}
+            title="选择公告日期手动生成或补录过往日报"
+          >
+            <svg
+              width={14}
+              height={14}
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth={2}
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              aria-hidden="true"
+            >
+              <rect x="3" y="4" width="18" height="18" rx="2" ry="2" />
+              <line x1="16" y1="2" x2="16" y2="6" />
+              <line x1="8" y1="2" x2="8" y2="6" />
+              <line x1="3" y1="10" x2="21" y2="10" />
+            </svg>
+            <span>手动生成</span>
           </button>
         </div>
       </header>
@@ -929,7 +968,7 @@ export function AppView() {
                 先在「设置」里选择你的学科订阅分类并检查 Zotero 连接，并在「研究画像」中填写既往发表与当前研究方向，然后即可立即试跑第一期日报。
               </p>
               <div className="action-group" style={{ justifyContent: 'center' }}>
-                <button type="button" className="btn btn-primary" onClick={handleRunManualDigest}>
+                <button type="button" className="btn btn-primary" onClick={() => setManualModalOpen(true)}>
                   立即生成第一期日报
                 </button>
                 <button type="button" className="btn" onClick={() => setActiveTab('profile')}>
@@ -945,9 +984,11 @@ export function AppView() {
               {digest.briefing && (
                 <section className="briefing-card">
                   <div className="briefing-header">
-                    <span className="briefing-title">今日执行简报</span>
+                    <span className="briefing-title">
+                      {digest.date === latestAnnouncementDate ? '今日执行简报' : '执行简报'}
+                    </span>
                     <span className="briefing-meta">
-                      公告日 {digest.announcement_date || digest.date} · 核心{' '}
+                      公告日 {formatArxivAnnouncementLabel(digest)} · 核心{' '}
                       {digest.tiers?.tier1?.length || 0} · 跨区 {digest.tiers?.tier2?.length || 0} ·
                       跨界 {digest.tiers?.tier3?.length || 0}
                     </span>
@@ -1094,6 +1135,20 @@ export function AppView() {
           onShowToast={showToast}
         />
       )}
+
+      <ManualDigestModal
+        open={manualModalOpen}
+        dates={dates}
+        latestAnnouncementDate={latestAnnouncementDate}
+        onClose={() => setManualModalOpen(false)}
+        onViewDate={(dateStr) => {
+          setActiveTab('digest');
+          void loadDigestDate(dateStr);
+        }}
+        onGenerateDate={(dateStr, isLatest) => {
+          void handleRunManualDigest(dateStr, isLatest);
+        }}
+      />
 
       {fallbackCopyPrompt && (
         <div className="modal-backdrop" onClick={() => setFallbackCopyPrompt(null)}>
