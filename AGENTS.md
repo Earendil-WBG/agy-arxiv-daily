@@ -114,6 +114,7 @@ Any change to digest, paper, attribution, or profile fields must be kept synchro
 
 - **Python (`server/`)**: Target Python 3.11+, use `from __future__ import annotations` and explicit type annotations, keep sibling imports working regardless of CWD (`SERVER_DIR` on `sys.path`), and use explicit timeouts + `USER_AGENT` on `httpx` requests.
 - **Frontend (`ui/`)**: Keep TypeScript `strict: true` clean, use React 19 functional components and hooks, and match the existing Chinese UI copy and prompt conventions where user-facing.
+- **Git Commits**: Append an `Assisted-by: Antigravity:<model>` trailer (following the `<tool>:<model>` format, e.g. `git commit --trailer "Assisted-by: Antigravity:<model>"`) to AI-assisted commit messages.
 - **Pre-completion Checklist**:
   1. Run `cd server && uv run pytest -v` (or `cd server && .venv/bin/python -m unittest discover -s tests -v` when dev dependencies are not installed; add unit tests in `server/tests/test_core.py` for backend changes).
   2. Run `cd ui && npx tsc --noEmit` (and `cd ui && npm run build` whenever `ui/` changes).
