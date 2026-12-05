@@ -24,7 +24,7 @@ A personalized daily arXiv digest system built as a native **Antigravity Plugin 
 Prerequisites: Python 3.11+, [`uv`](https://docs.astral.sh/uv/), and Node.js 18+.
 
 ```bash
-git clone https://github.com/<your-username>/arxiv-daily.git ~/Projects/arxiv-daily
+git clone https://github.com/Earendil-WBG/arxiv-daily.git ~/Projects/arxiv-daily
 cd ~/Projects/arxiv-daily
 
 # Build backend + single-file UI and symlink into ~/.gemini/config/plugins/arxiv-daily
