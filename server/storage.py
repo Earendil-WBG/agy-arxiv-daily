@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import json
 import os
 import re
@@ -27,7 +28,8 @@ DEFAULT_SKILL_SYMLINK = (
 _HHMM_RE = re.compile(r"^([01]?\d|2[0-3]):([0-5]\d)$")
 _VALID_ZOTERO_MODES = {"auto", "sqlite", "api", "disabled"}
 _VALID_FILTER_MODES = {"exclude", "include"}
-_VALID_MODELS = {"pro", "flash", ""}
+_PRESET_MODELS = {"pro", "flash", "flash_lite"}
+_MODEL_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$")
 
 DEFAULT_CONFIG: dict[str, Any] = {
     "weights": {
@@ -84,10 +86,13 @@ DEFAULT_CONFIG: dict[str, Any] = {
             "检查这篇文章的核心假设、近似条件与局限性",
         ],
     },
+    "models": {
+        "digest_model": "",  # "" (host default) | "pro" | "flash" | "flash_lite" | custom model ID
+        "qa_model": "",  # "" (host default) | "pro" | "flash" | "flash_lite" | custom model ID
+    },
     "automation": {
-        "default_model": "pro",  # "pro" | "flash" | "" (host default)
         "schedule_time": "16:00",  # HH:MM
-        "timezone": "America/New_York",
+        "timezone": "",  # "" = follow local machine timezone (bare 5-field cron), or IANA timezone
         "weekdays_only": False,
     },
 }
@@ -151,6 +156,19 @@ def _normalize_hhmm(val: Any, default: str = "16:00") -> str:
     if not m:
         return default
     return f"{int(m.group(1)):02d}:{int(m.group(2)):02d}"
+
+
+def _normalize_model_value(val: Any) -> str:
+    if val is None:
+        return ""
+    s = str(val).strip()
+    if not s or s.lower() in {"default", "host"}:
+        return ""
+    if any(ch.isspace() for ch in s) or not _MODEL_ID_RE.match(s):
+        return ""
+    if s.lower() in _PRESET_MODELS:
+        return s.lower()
+    return s
 
 
 def _normalize_config(
@@ -219,13 +237,28 @@ def _normalize_config(
     qa_presets = _clean_str_list(out.get("qa_presets"))
     out["qa_presets"] = qa_presets if qa_presets else list(DEFAULT_CONFIG["output"]["qa_presets"])
 
+    # Models (migrate legacy automation.default_model if models fields are absent)
+    models = cfg["models"]
+    user_models = user.get("models") if isinstance(user.get("models"), dict) else {}
+    raw_auto = raw_merged.get("automation") if isinstance(raw_merged.get("automation"), dict) else {}
+    legacy_default = raw_auto.get("default_model") if "default_model" in raw_auto else None
+
+    if "digest_model" not in user_models and legacy_default is not None:
+        models["digest_model"] = _normalize_model_value(legacy_default)
+    else:
+        models["digest_model"] = _normalize_model_value(models.get("digest_model"))
+
+    if "qa_model" not in user_models and legacy_default is not None:
+        models["qa_model"] = _normalize_model_value(legacy_default)
+    else:
+        models["qa_model"] = _normalize_model_value(models.get("qa_model"))
+
     # Automation
     auto = cfg["automation"]
-    dm = str(auto.get("default_model") if auto.get("default_model") is not None else "pro").strip().lower()
-    auto["default_model"] = dm if dm in _VALID_MODELS else "pro"
+    auto.pop("default_model", None)
     auto["schedule_time"] = _normalize_hhmm(auto.get("schedule_time"), "16:00")
     tz = str(auto.get("timezone") or "").strip()
-    auto["timezone"] = tz or "America/New_York"
+    auto["timezone"] = "" if any(ch.isspace() for ch in tz) else tz
     auto["weekdays_only"] = bool(auto.get("weekdays_only", False))
 
     return cfg
@@ -234,9 +267,12 @@ def _normalize_config(
 def build_cron_spec(schedule_time: str, timezone_name: str, weekdays_only: bool) -> str:
     hhmm = _normalize_hhmm(schedule_time, "16:00")
     hour_str, min_str = hhmm.split(":", 1)
-    tz = (timezone_name or "").strip() or "America/New_York"
+    tz = (timezone_name or "").strip()
+    if any(ch.isspace() for ch in tz):
+        tz = ""
     dow = "1-5" if weekdays_only else "*"
-    return f"CRON_TZ={tz} {int(min_str)} {int(hour_str)} * * {dow}"
+    bare = f"{int(min_str)} {int(hour_str)} * * {dow}"
+    return f"CRON_TZ={tz} {bare}" if tz else bare
 
 
 def get_automation_status(sidecar_path: Path | None = None) -> dict[str, Any]:
@@ -246,17 +282,27 @@ def get_automation_status(sidecar_path: Path | None = None) -> dict[str, Any]:
             "installed": False,
             "sidecar_path": str(target),
             "cron_expr": None,
+            "model": None,
             "display_name": "Daily arXiv Research Digest",
         }
     try:
         data = json.loads(target.read_text(encoding="utf-8"))
         args = data.get("args") if isinstance(data.get("args"), list) else []
         cron_expr = str(args[0]) if args else None
+        model: str | None = None
+        for arg in args[1:]:
+            s = str(arg)
+            if s == "--":
+                break
+            if s.startswith("--model="):
+                model = s[len("--model=") :].strip() or None
+                break
         display_name = str(data.get("display_name") or "Daily arXiv Research Digest")
         return {
             "installed": True,
             "sidecar_path": str(target),
             "cron_expr": cron_expr,
+            "model": model,
             "display_name": display_name,
         }
     except (OSError, json.JSONDecodeError):
@@ -264,6 +310,7 @@ def get_automation_status(sidecar_path: Path | None = None) -> dict[str, Any]:
             "installed": False,
             "sidecar_path": str(target),
             "cron_expr": None,
+            "model": None,
             "display_name": "Daily arXiv Research Digest",
         }
 
@@ -272,15 +319,21 @@ def sync_automation_sidecar(
     automation_cfg: dict[str, Any],
     *,
     plugin_root: Path,
+    digest_model: str | None = None,
     sidecar_path: Path | None = None,
 ) -> dict[str, Any]:
     target = sidecar_path or DEFAULT_SIDECAR_PATH
     target.parent.mkdir(parents=True, exist_ok=True)
 
     schedule_time = _normalize_hhmm(automation_cfg.get("schedule_time"), "16:00")
-    tz_name = str(automation_cfg.get("timezone") or "America/New_York").strip() or "America/New_York"
+    tz_name = str(automation_cfg.get("timezone") or "").strip()
+    if any(ch.isspace() for ch in tz_name):
+        tz_name = ""
     weekdays_only = bool(automation_cfg.get("weekdays_only", False))
     cron_spec = build_cron_spec(schedule_time, tz_name, weekdays_only)
+
+    raw_model = digest_model if digest_model is not None else automation_cfg.get("default_model")
+    model_val = _normalize_model_value(raw_model)
 
     skill_path = (
         DEFAULT_SKILL_SYMLINK
@@ -303,20 +356,20 @@ def sync_automation_sidecar(
         "open_arxiv_daily(date=...) so the digest is ready in the arXiv Daily reader."
     )
 
+    args: list[str] = [cron_spec, "agentapi", "new-conversation"]
+    if model_val:
+        args.append(f"--model={model_val}")
+    args.extend(["--", prompt])
+
     cadence_label = "Mon-Fri" if weekdays_only else "Every day"
+    tz_label = tz_name if tz_name else "local time"
     sidecar_data = {
         "builtin": "schedule",
-        "args": [
-            cron_spec,
-            "agentapi",
-            "new-conversation",
-            "--",
-            prompt,
-        ],
+        "args": args,
         "restart_policy": "always",
         "display_name": "Daily arXiv Research Digest",
         "description": (
-            f"{cadence_label} at {schedule_time} ({tz_name}), checks whether arXiv has new "
+            f"{cadence_label} at {schedule_time} ({tz_label}), checks whether arXiv has new "
             "announcements and generates a personalized 3-tier digest weighted by Zotero (1a), "
             "past publications (1b), and current research (1c)."
         ),
@@ -414,7 +467,17 @@ class Storage:
         return _normalize_config(raw_user, raw_user=raw_user)
 
     def save_config(self, config: dict[str, Any]) -> dict[str, Any]:
-        merged = _deep_merge(self.get_config(), config if isinstance(config, dict) else {})
+        patch = copy.deepcopy(config) if isinstance(config, dict) else {}
+        patch_auto = patch.get("automation")
+        if isinstance(patch_auto, dict) and "default_model" in patch_auto:
+            legacy_dm = patch_auto.pop("default_model")
+            patch_models = patch.get("models")
+            if not isinstance(patch_models, dict):
+                patch_models = {}
+                patch["models"] = patch_models
+            patch_models.setdefault("digest_model", legacy_dm)
+            patch_models.setdefault("qa_model", legacy_dm)
+        merged = _deep_merge(self.get_config(), patch)
         normalized = _normalize_config(merged, raw_user=merged)
         self._write_json(self.config_path, normalized)
         return normalized

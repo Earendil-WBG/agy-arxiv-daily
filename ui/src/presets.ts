@@ -231,17 +231,29 @@ export const COMMON_ARXIV_CATEGORIES: Array<{ code: string; label: string }> = [
   { code: 'q-bio.NC', label: '神经元与认知 (q-bio.NC)' },
 ];
 
-export const COMMON_TIMEZONES: string[] = [
-  'Asia/Shanghai',
-  'Asia/Tokyo',
-  'Asia/Singapore',
-  'America/New_York',
-  'America/Chicago',
-  'America/Los_Angeles',
-  'Europe/London',
-  'Europe/Zurich',
-  'Europe/Berlin',
-  'UTC',
+export interface TimezoneOption {
+  value: string;
+  label: string;
+}
+
+export const COMMON_TIMEZONES: TimezoneOption[] = [
+  { value: 'Asia/Shanghai', label: 'Asia/Shanghai（中国标准时间 UTC+8）' },
+  { value: 'Asia/Tokyo', label: 'Asia/Tokyo（日本标准时间 UTC+9）' },
+  { value: 'Asia/Singapore', label: 'Asia/Singapore（新加坡标准时间 UTC+8）' },
+  { value: 'America/New_York', label: 'America/New_York（美国东部 EST/EDT）' },
+  { value: 'America/Chicago', label: 'America/Chicago（美国中部 CST/CDT）' },
+  { value: 'America/Los_Angeles', label: 'America/Los_Angeles（美国西部 PST/PDT）' },
+  { value: 'Europe/London', label: 'Europe/London（英国 GMT/BST）' },
+  { value: 'Europe/Berlin', label: 'Europe/Berlin（中欧 CET/CEST）' },
+  { value: 'Europe/Zurich', label: 'Europe/Zurich（瑞士 CET/CEST）' },
+  { value: 'UTC', label: 'UTC（协调世界时）' },
+];
+
+export const MODEL_PRESET_OPTIONS: Array<{ value: string; label: string }> = [
+  { value: '', label: '跟随宿主默认（使用 Antigravity 设置中的默认模型）' },
+  { value: 'pro', label: 'Pro（当前 Pro 档位模型 · 高推理，适合精读与复杂归因）' },
+  { value: 'flash', label: 'Flash（当前 Flash 档位模型 · 更快、更省配额）' },
+  { value: 'flash_lite', label: 'Flash Lite（当前轻量档位模型 · 最快）' },
 ];
 
 export function formatCategoriesLabel(cats?: string[], maxShow = 2): string {
@@ -279,6 +291,9 @@ export function sanitizeConfigForExport(config: ProfileConfig): Record<string, u
     output: {
       ...config.output,
       qa_presets: [...(config.output.qa_presets || [])],
+    },
+    models: {
+      ...(config.models || { digest_model: '', qa_model: '' }),
     },
     automation: {
       ...config.automation,

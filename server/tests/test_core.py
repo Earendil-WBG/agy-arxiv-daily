@@ -21,7 +21,12 @@ from arxiv_fetcher import (  # noqa: E402
     _parse_atom_feed,
     _parse_rss_feed,
 )
-from storage import Storage, get_automation_status, sync_automation_sidecar  # noqa: E402
+from storage import (  # noqa: E402
+    Storage,
+    build_cron_spec,
+    get_automation_status,
+    sync_automation_sidecar,
+)
 from zotero_reader import read_zotero_library  # noqa: E402
 
 
@@ -77,6 +82,11 @@ class TestStorage(unittest.TestCase):
     def test_config_normalization_and_reset_state(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             st = Storage(tmp)
+            default_cfg = st.get_config()
+            self.assertEqual(default_cfg["models"], {"digest_model": "", "qa_model": ""})
+            self.assertEqual(default_cfg["automation"]["timezone"], "")
+            self.assertNotIn("default_model", default_cfg["automation"])
+
             saved = st.save_config(
                 {
                     "zotero": {"max_items": 99999, "filter_mode": "invalid_mode"},
@@ -89,9 +99,13 @@ class TestStorage(unittest.TestCase):
                         "briefing_words_max": 100,
                         "max_tier1_papers": 99,
                     },
+                    "models": {
+                        "digest_model": "flash_lite",
+                        "qa_model": "gemini-3.8-flash-high",
+                    },
                     "automation": {
                         "schedule_time": "bad-time",
-                        "default_model": "unknown-model",
+                        "timezone": "",
                     },
                 }
             )
@@ -104,8 +118,32 @@ class TestStorage(unittest.TestCase):
             self.assertEqual(saved["output"]["briefing_words_min"], 500)
             self.assertEqual(saved["output"]["briefing_words_max"], 500)
             self.assertEqual(saved["output"]["max_tier1_papers"], 30)
+            self.assertEqual(saved["models"]["digest_model"], "flash_lite")
+            self.assertEqual(saved["models"]["qa_model"], "gemini-3.8-flash-high")
             self.assertEqual(saved["automation"]["schedule_time"], "16:00")
-            self.assertEqual(saved["automation"]["default_model"], "pro")
+            self.assertEqual(saved["automation"]["timezone"], "")
+
+            # Invalid model IDs (spaces or leading hyphen) and whitespace timezone sanitize to ""
+            sanitized = st.save_config(
+                {
+                    "models": {
+                        "digest_model": "--bad-flag",
+                        "qa_model": "bad model name",
+                    },
+                    "automation": {
+                        "timezone": "Asia/Shanghai extra",
+                    },
+                }
+            )
+            self.assertEqual(sanitized["models"]["digest_model"], "")
+            self.assertEqual(sanitized["models"]["qa_model"], "")
+            self.assertEqual(sanitized["automation"]["timezone"], "")
+
+            # Legacy save_config patch migration from automation.default_model
+            migrated_patch = st.save_config({"automation": {"default_model": "flash"}})
+            self.assertEqual(migrated_patch["models"]["digest_model"], "flash")
+            self.assertEqual(migrated_patch["models"]["qa_model"], "flash")
+            self.assertNotIn("default_model", migrated_patch["automation"])
 
             st.update_state(announcement_date="2026-12-04", new_seen_ids=["2612.00001", "2612.00002"])
             after_lock = st.reset_state(clear_seen_ids=False, clear_last_announcement=True)
@@ -116,38 +154,112 @@ class TestStorage(unittest.TestCase):
             self.assertIsNone(after_full["last_announcement_date"])
             self.assertEqual(after_full["seen_arxiv_ids"], [])
 
-    def test_sync_automation_sidecar(self) -> None:
+    def test_legacy_config_migration_from_disk(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            st = Storage(tmp)
+            st.config_path.write_text(
+                json.dumps(
+                    {
+                        "automation": {
+                            "default_model": "pro",
+                            "schedule_time": "09:15",
+                            "timezone": "",
+                            "weekdays_only": True,
+                        }
+                    }
+                ),
+                encoding="utf-8",
+            )
+            loaded = st.get_config()
+            self.assertEqual(loaded["models"]["digest_model"], "pro")
+            self.assertEqual(loaded["models"]["qa_model"], "pro")
+            self.assertNotIn("default_model", loaded["automation"])
+            self.assertEqual(loaded["automation"]["schedule_time"], "09:15")
+            self.assertEqual(loaded["automation"]["timezone"], "")
+            self.assertTrue(loaded["automation"]["weekdays_only"])
+
+    def test_sync_automation_sidecar_and_template(self) -> None:
+        self.assertEqual(build_cron_spec("16:00", "", False), "0 16 * * *")
+        self.assertEqual(build_cron_spec("16:00", "", True), "0 16 * * 1-5")
+        self.assertEqual(
+            build_cron_spec("08:30", "Asia/Shanghai", False),
+            "CRON_TZ=Asia/Shanghai 30 8 * * *",
+        )
+
         with tempfile.TemporaryDirectory() as tmp:
             sidecar_path = Path(tmp) / "sidecar.json"
             status_before = get_automation_status(sidecar_path)
             self.assertFalse(status_before["installed"])
+            self.assertIsNone(status_before["model"])
 
-            status_daily = sync_automation_sidecar(
+            # Local timezone (bare 5-field cron) + host default model (no --model= flag)
+            status_local = sync_automation_sidecar(
                 {
-                    "schedule_time": "08:30",
-                    "timezone": "Asia/Shanghai",
+                    "schedule_time": "16:00",
+                    "timezone": "",
                     "weekdays_only": False,
                 },
                 plugin_root=SERVER_DIR.parent,
+                digest_model="",
                 sidecar_path=sidecar_path,
             )
-            self.assertTrue(status_daily["installed"])
-            self.assertEqual(status_daily["cron_expr"], "CRON_TZ=Asia/Shanghai 30 8 * * *")
+            self.assertTrue(status_local["installed"])
+            self.assertEqual(status_local["cron_expr"], "0 16 * * *")
+            self.assertIsNone(status_local["model"])
+            raw_local = json.loads(sidecar_path.read_text(encoding="utf-8"))
+            self.assertEqual(raw_local["args"][:4], ["0 16 * * *", "agentapi", "new-conversation", "--"])
+            self.assertIn("(local time)", raw_local["description"])
 
-            status_weekdays = sync_automation_sidecar(
+            # Local timezone weekdays + preset model "pro"
+            status_pro = sync_automation_sidecar(
+                {
+                    "schedule_time": "16:00",
+                    "timezone": "",
+                    "weekdays_only": True,
+                },
+                plugin_root=SERVER_DIR.parent,
+                digest_model="pro",
+                sidecar_path=sidecar_path,
+            )
+            self.assertEqual(status_pro["cron_expr"], "0 16 * * 1-5")
+            self.assertEqual(status_pro["model"], "pro")
+            raw_pro = json.loads(sidecar_path.read_text(encoding="utf-8"))
+            self.assertEqual(
+                raw_pro["args"][:5],
+                ["0 16 * * 1-5", "agentapi", "new-conversation", "--model=pro", "--"],
+            )
+
+            # Fixed timezone + custom model ID
+            status_fixed = sync_automation_sidecar(
                 {
                     "schedule_time": "20:05",
                     "timezone": "America/New_York",
                     "weekdays_only": True,
                 },
                 plugin_root=SERVER_DIR.parent,
+                digest_model="gemini-3.8-flash-high",
                 sidecar_path=sidecar_path,
             )
-            self.assertTrue(status_weekdays["installed"])
-            self.assertEqual(status_weekdays["cron_expr"], "CRON_TZ=America/New_York 5 20 * * 1-5")
-            raw_json = json.loads(sidecar_path.read_text(encoding="utf-8"))
-            self.assertEqual(raw_json["builtin"], "schedule")
-            self.assertEqual(raw_json["restart_policy"], "always")
+            self.assertTrue(status_fixed["installed"])
+            self.assertEqual(status_fixed["cron_expr"], "CRON_TZ=America/New_York 5 20 * * 1-5")
+            self.assertEqual(status_fixed["model"], "gemini-3.8-flash-high")
+            raw_fixed = json.loads(sidecar_path.read_text(encoding="utf-8"))
+            self.assertEqual(raw_fixed["builtin"], "schedule")
+            self.assertEqual(raw_fixed["restart_policy"], "always")
+            self.assertEqual(
+                raw_fixed["args"][:5],
+                [
+                    "CRON_TZ=America/New_York 5 20 * * 1-5",
+                    "agentapi",
+                    "new-conversation",
+                    "--model=gemini-3.8-flash-high",
+                    "--",
+                ],
+            )
+
+        template_path = SERVER_DIR.parent / "examples" / "sidecar.template.json"
+        template_data = json.loads(template_path.read_text(encoding="utf-8"))
+        self.assertEqual(template_data["args"][0], "0 16 * * *")
 
 
 class TestZoteroReader(unittest.TestCase):

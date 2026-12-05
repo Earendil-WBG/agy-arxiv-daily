@@ -118,8 +118,11 @@ export interface ProfileConfig {
     qa_focus_hint: string;
     qa_presets: string[];
   };
+  models: {
+    digest_model: string;
+    qa_model: string;
+  };
   automation: {
-    default_model: string;
     schedule_time: string;
     timezone: string;
     weekdays_only: boolean;
@@ -130,6 +133,7 @@ export interface AutomationStatus {
   installed: boolean;
   sidecar_path: string;
   cron_expr?: string | null;
+  model?: string | null;
   display_name: string;
 }
 

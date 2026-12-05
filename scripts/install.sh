@@ -24,19 +24,11 @@ else
 fi
 
 if [[ "${INSTALL_AUTOMATION}" == "true" ]]; then
-  TZ_NAME="${TZ:-}"
-  if [[ -z "${TZ_NAME}" && -f /etc/timezone ]]; then
-    TZ_NAME="$(cat /etc/timezone)"
-  fi
-  if [[ -z "${TZ_NAME}" ]]; then
-    TZ_NAME="America/New_York"
-  fi
   mkdir -p "${SIDECAR_DIR}"
   sed \
     -e "s|__HOME__|${HOME}|g" \
-    -e "s|__TIMEZONE__|${TZ_NAME}|g" \
     "${ROOT_DIR}/examples/sidecar.template.json" > "${SIDECAR_DIR}/sidecar.json"
-  echo "==> Installed scheduled automation template to ${SIDECAR_DIR}/sidecar.json (TZ=${TZ_NAME})"
+  echo "==> Installed scheduled automation template to ${SIDECAR_DIR}/sidecar.json (0 16 * * *, local time)"
   echo "    Enable 'Daily arXiv Research Digest' in Antigravity's Automations dashboard."
 fi
 

@@ -1,8 +1,9 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   COMMON_ARXIV_CATEGORIES,
   COMMON_TIMEZONES,
   DISCIPLINE_PRESETS,
+  MODEL_PRESET_OPTIONS,
   sanitizeConfigForExport,
   type DisciplinePreset,
 } from '../presets';
@@ -16,12 +17,26 @@ interface SettingsTabProps {
   onSaveProfile: (next: ProfilePayload) => Promise<void>;
   onRefreshZotero: (draftZotero: ProfileConfig['zotero']) => Promise<void>;
   onResetState: (opts: { clear_seen_ids: boolean; clear_last_announcement: boolean }) => Promise<void>;
-  onSyncAutomation: (autoCfg: ProfileConfig['automation']) => Promise<void>;
+  onSyncAutomation: (autoCfg: ProfileConfig['automation'], digestModel: string) => Promise<void>;
   onCopyText: (text: string) => Promise<boolean>;
   onShowToast: (msg: string) => void;
 }
 
 const ARXIV_CAT_RE = /^[a-zA-Z\-]+(\.[a-zA-Z\-]+)?$/;
+const KNOWN_MODEL_VALUES = new Set(MODEL_PRESET_OPTIONS.map((o) => o.value));
+
+function buildCronPreview(scheduleTime: string, timezone: string, weekdaysOnly: boolean): string {
+  const m = /^([01]?\d|2[0-3]):([0-5]\d)$/.exec((scheduleTime || '').trim());
+  const hour = m ? Number(m[1]) : 16;
+  const minute = m ? Number(m[2]) : 0;
+  const dow = weekdaysOnly ? '1-5' : '*';
+  const bare = `${minute} ${hour} * * ${dow}`;
+  const tz = (timezone || '').trim();
+  if (!tz || /\s/.test(tz)) {
+    return bare;
+  }
+  return `CRON_TZ=${tz} ${bare}`;
+}
 
 export function SettingsTab({
   profile,
@@ -43,6 +58,17 @@ export function SettingsTab({
   const [exportIncludePersonal, setExportIncludePersonal] = useState(false);
   const [importModalOpen, setImportModalOpen] = useState(false);
   const [importText, setImportText] = useState('');
+  const [customDigestModelOpen, setCustomDigestModelOpen] = useState(false);
+  const [customQaModelOpen, setCustomQaModelOpen] = useState(false);
+  const [customTzOpen, setCustomTzOpen] = useState(false);
+
+  const browserTz = useMemo(() => {
+    try {
+      return Intl.DateTimeFormat().resolvedOptions().timeZone || '';
+    } catch {
+      return '';
+    }
+  }, []);
 
   if (loading || !profile) {
     return (
@@ -56,7 +82,29 @@ export function SettingsTab({
   const arxivCfg = config.arxiv;
   const outputCfg = config.output;
   const zoteroCfg = config.zotero;
+  const modelsCfg = config.models ?? { digest_model: '', qa_model: '' };
   const autoCfg = config.automation;
+
+  const isCustomDigest =
+    customDigestModelOpen ||
+    (Boolean(modelsCfg.digest_model) && !KNOWN_MODEL_VALUES.has(modelsCfg.digest_model));
+  const isCustomQa =
+    customQaModelOpen ||
+    (Boolean(modelsCfg.qa_model) && !KNOWN_MODEL_VALUES.has(modelsCfg.qa_model));
+
+  const browserTzExtra =
+    browserTz && !COMMON_TIMEZONES.some((tz) => tz.value === browserTz) ? browserTz : '';
+  const knownTimezones = browserTzExtra
+    ? [...COMMON_TIMEZONES.map((tz) => tz.value), browserTzExtra]
+    : COMMON_TIMEZONES.map((tz) => tz.value);
+  const isCustomTz =
+    customTzOpen || (Boolean(autoCfg.timezone) && !knownTimezones.includes(autoCfg.timezone));
+
+  const cronPreview = buildCronPreview(
+    autoCfg.schedule_time,
+    autoCfg.timezone,
+    autoCfg.weekdays_only,
+  );
 
   const patchConfig = (updater: (prevCfg: ProfileConfig) => ProfileConfig) => {
     onChangeProfile((prev) => (prev ? { ...prev, config: updater(prev.config) } : prev));
@@ -159,18 +207,58 @@ export function SettingsTab({
     }));
   };
 
-  const handleUseBrowserTimezone = () => {
-    try {
-      const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
-      if (tz) {
-        patchConfig((prevCfg) => ({
+  const handleModelSelectChange = (
+    field: 'digest_model' | 'qa_model',
+    val: string,
+  ) => {
+    const setOpen =
+      field === 'digest_model' ? setCustomDigestModelOpen : setCustomQaModelOpen;
+    if (val === '__custom__') {
+      setOpen(true);
+      patchConfig((prevCfg) => {
+        const prevModels = prevCfg.models ?? { digest_model: '', qa_model: '' };
+        const current = prevModels[field] ?? '';
+        const nextVal = KNOWN_MODEL_VALUES.has(current) ? '' : current;
+        return {
           ...prevCfg,
-          automation: { ...prevCfg.automation, timezone: tz },
-        }));
-        onShowToast(`已填入本机时区: ${tz}`);
-      }
-    } catch {
-      onShowToast('无法自动读取浏览器时区，请手动选择');
+          models: { ...prevModels, [field]: nextVal },
+        };
+      });
+    } else {
+      setOpen(false);
+      patchConfig((prevCfg) => ({
+        ...prevCfg,
+        models: { ...(prevCfg.models ?? { digest_model: '', qa_model: '' }), [field]: val },
+      }));
+    }
+  };
+
+  const handleTimezoneSelectChange = (val: string) => {
+    if (val === '__custom__') {
+      setCustomTzOpen(true);
+      patchConfig((prevCfg) => {
+        const current = prevCfg.automation.timezone || '';
+        const nextTz = !current || knownTimezones.includes(current) ? '' : current;
+        return {
+          ...prevCfg,
+          automation: { ...prevCfg.automation, timezone: nextTz },
+        };
+      });
+    } else {
+      setCustomTzOpen(false);
+      patchConfig((prevCfg) => ({
+        ...prevCfg,
+        automation: { ...prevCfg.automation, timezone: val },
+      }));
+    }
+  };
+
+  const handleSaveModels = async () => {
+    await onSaveProfile(profile);
+    const currentDigestModel = modelsCfg.digest_model.trim() || null;
+    const installedModel = automation_status?.model || null;
+    if (automation_status?.installed && currentDigestModel !== installedModel) {
+      await onSyncAutomation(autoCfg, modelsCfg.digest_model);
     }
   };
 
@@ -204,14 +292,31 @@ export function SettingsTab({
       }
       const rawCfg = (
         parsed.config && typeof parsed.config === 'object' ? parsed.config : parsed
-      ) as Partial<ProfileConfig>;
+      ) as Partial<ProfileConfig> & {
+        automation?: Partial<ProfileConfig['automation']> & { default_model?: string };
+      };
 
-      if (!rawCfg.arxiv && !rawCfg.output && !rawCfg.weights && !rawCfg.zotero && !rawCfg.automation) {
+      if (
+        !rawCfg.arxiv &&
+        !rawCfg.output &&
+        !rawCfg.weights &&
+        !rawCfg.zotero &&
+        !rawCfg.models &&
+        !rawCfg.automation
+      ) {
         onShowToast('未识别到有效配置字段（需要 config / arxiv / output 等字段）');
         return;
       }
 
       const incomingZ = (rawCfg.zotero || {}) as Partial<ProfileConfig['zotero']>;
+      const incomingAuto = { ...(rawCfg.automation || {}) };
+      const legacyDefaultModel =
+        typeof incomingAuto.default_model === 'string' ? incomingAuto.default_model : undefined;
+      delete incomingAuto.default_model;
+
+      const currentModels = config.models ?? { digest_model: '', qa_model: '' };
+      const incomingModels = (rawCfg.models || {}) as Partial<ProfileConfig['models']>;
+
       const mergedConfig: ProfileConfig = {
         weights: { ...config.weights, ...(rawCfg.weights || {}) },
         zotero: {
@@ -234,9 +339,17 @@ export function SettingsTab({
           ...config.output,
           ...(rawCfg.output || {}),
         },
+        models: {
+          digest_model:
+            incomingModels.digest_model ??
+            (legacyDefaultModel !== undefined ? legacyDefaultModel : currentModels.digest_model),
+          qa_model:
+            incomingModels.qa_model ??
+            (legacyDefaultModel !== undefined ? legacyDefaultModel : currentModels.qa_model),
+        },
         automation: {
           ...config.automation,
-          ...(rawCfg.automation || {}),
+          ...incomingAuto,
         },
       };
 
@@ -277,7 +390,7 @@ export function SettingsTab({
   const handleSyncAutoClick = async () => {
     setSyncingAuto(true);
     try {
-      await onSyncAutomation(autoCfg);
+      await onSyncAutomation(autoCfg, modelsCfg.digest_model);
     } finally {
       setSyncingAuto(false);
     }
@@ -290,12 +403,6 @@ export function SettingsTab({
           <option key={c.code} value={c.code}>
             {c.label}
           </option>
-        ))}
-      </datalist>
-
-      <datalist id="tz-options">
-        {COMMON_TIMEZONES.map((tz) => (
-          <option key={tz} value={tz} />
         ))}
       </datalist>
 
@@ -801,13 +908,105 @@ export function SettingsTab({
         </div>
       </section>
 
-      {/* Card 4: Automation & Model Preferences */}
+      {/* Card 4: Model Preferences */}
       <section className="panel-card">
         <div className="panel-header">
           <div>
-            <div className="panel-title">定时任务与模型偏好（Automation & Agent）</div>
+            <div className="panel-title">模型偏好（Models）</div>
             <div className="panel-sub">
-              配置新建追问/手动生成的默认模型，以及 Antigravity 每日后台自动抓取与推送时间
+              分别配置每日日报生成（含定时任务）与论文追问新建对话所使用的模型档位或具体模型 ID
+            </div>
+          </div>
+          <button
+            type="button"
+            className="btn btn-primary"
+            disabled={saving || syncingAuto}
+            onClick={() => void handleSaveModels()}
+          >
+            {saving || syncingAuto ? '保存中...' : '保存设置'}
+          </button>
+        </div>
+
+        <div className="form-grid" style={{ marginBottom: 0 }}>
+          <label className="field-label">
+            每日日报生成模型（定时任务 & 手动生成新对话）
+            <select
+              className="select-input"
+              value={isCustomDigest ? '__custom__' : modelsCfg.digest_model}
+              onChange={(e) => handleModelSelectChange('digest_model', e.target.value)}
+            >
+              {MODEL_PRESET_OPTIONS.map((opt) => (
+                <option key={opt.value || 'host-default'} value={opt.value}>
+                  {opt.label}
+                </option>
+              ))}
+              <option value="__custom__">指定具体模型 ID...</option>
+            </select>
+            {isCustomDigest && (
+              <input
+                type="text"
+                className="text-input"
+                placeholder="输入模型 ID，例如 gemini-3.8-flash-high"
+                value={modelsCfg.digest_model}
+                onChange={(e) =>
+                  patchConfig((prevCfg) => ({
+                    ...prevCfg,
+                    models: {
+                      ...(prevCfg.models ?? { digest_model: '', qa_model: '' }),
+                      digest_model: e.target.value,
+                    },
+                  }))
+                }
+              />
+            )}
+          </label>
+
+          <label className="field-label">
+            论文追问新对话模型（「新对话提问」时使用）
+            <select
+              className="select-input"
+              value={isCustomQa ? '__custom__' : modelsCfg.qa_model}
+              onChange={(e) => handleModelSelectChange('qa_model', e.target.value)}
+            >
+              {MODEL_PRESET_OPTIONS.map((opt) => (
+                <option key={opt.value || 'host-default'} value={opt.value}>
+                  {opt.label}
+                </option>
+              ))}
+              <option value="__custom__">指定具体模型 ID...</option>
+            </select>
+            {isCustomQa && (
+              <input
+                type="text"
+                className="text-input"
+                placeholder="输入模型 ID，例如 gemini-3.8-flash-high"
+                value={modelsCfg.qa_model}
+                onChange={(e) =>
+                  patchConfig((prevCfg) => ({
+                    ...prevCfg,
+                    models: {
+                      ...(prevCfg.models ?? { digest_model: '', qa_model: '' }),
+                      qa_model: e.target.value,
+                    },
+                  }))
+                }
+              />
+            )}
+          </label>
+        </div>
+
+        <div className="card-note">
+          说明：此设置作用于定时自动任务与插件新建对话；在已有对话右侧边栏点「直接提问」时仍沿用该对话当前选中的模型。
+        </div>
+      </section>
+
+      {/* Card 5: Scheduled Automation */}
+      <section className="panel-card">
+        <div className="panel-header">
+          <div>
+            <div className="panel-title">定时自动任务（Automation）</div>
+            <div className="panel-sub">
+              配置 Antigravity 每日后台自动抓取、生成日报并同步写入 sidecar.json
             </div>
           </div>
           <div className="action-group">
@@ -833,7 +1032,8 @@ export function SettingsTab({
         <div style={{ marginBottom: 10, fontSize: 12.5 }}>
           {automation_status?.installed ? (
             <span className="status-ok">
-              ● 已安装定时配置 · Cron: <code>{automation_status.cron_expr || '未读取'}</code>
+              ● 已安装定时配置 · Cron: <code>{automation_status.cron_expr || '未读取'}</code> · 模型:{' '}
+              <code>{automation_status.model || '跟随宿主默认'}</code>
             </span>
           ) : (
             <span style={{ color: 'var(--text-secondary)' }}>
@@ -843,24 +1043,6 @@ export function SettingsTab({
         </div>
 
         <div className="form-grid">
-          <label className="field-label">
-            新建对话默认模型
-            <select
-              className="select-input"
-              value={autoCfg.default_model}
-              onChange={(e) =>
-                patchConfig((prevCfg) => ({
-                  ...prevCfg,
-                  automation: { ...prevCfg.automation, default_model: e.target.value },
-                }))
-              }
-            >
-              <option value="pro">Pro（高推理能力，推荐）</option>
-              <option value="flash">Flash（快速响应）</option>
-              <option value="">跟随宿主当前默认模型</option>
-            </select>
-          </label>
-
           <label className="field-label">
             每日定时触发时间
             <input
@@ -877,13 +1059,34 @@ export function SettingsTab({
           </label>
 
           <label className="field-label">
-            时区（IANA 名称）
-            <div style={{ display: 'flex', gap: 6 }}>
+            触发时区
+            <select
+              className="select-input"
+              value={isCustomTz ? '__custom__' : autoCfg.timezone}
+              onChange={(e) => handleTimezoneSelectChange(e.target.value)}
+            >
+              <option value="">
+                跟随本机当地时区（推荐：无论身在何处都按当地时间触发）
+              </option>
+              <optgroup label="常用固定时区">
+                {COMMON_TIMEZONES.map((tz) => (
+                  <option key={tz.value} value={tz.value}>
+                    {tz.label}
+                  </option>
+                ))}
+                {browserTzExtra && (
+                  <option value={browserTzExtra}>
+                    固定：本机当前时区（{browserTzExtra}）
+                  </option>
+                )}
+              </optgroup>
+              <option value="__custom__">自定义 IANA 时区...</option>
+            </select>
+            {isCustomTz && (
               <input
                 type="text"
-                list="tz-options"
                 className="text-input"
-                style={{ flex: 1 }}
+                placeholder="输入标准 IANA 时区名，例如 Australia/Sydney"
                 value={autoCfg.timezone}
                 onChange={(e) =>
                   patchConfig((prevCfg) => ({
@@ -892,10 +1095,7 @@ export function SettingsTab({
                   }))
                 }
               />
-              <button type="button" className="btn" onClick={handleUseBrowserTimezone}>
-                使用本机时区
-              </button>
-            </div>
+            )}
           </label>
 
           <label className="field-label">
@@ -919,13 +1119,28 @@ export function SettingsTab({
           </label>
         </div>
 
-        <div style={{ fontSize: 12, color: 'var(--text-tertiary)' }}>
+        <div className="cron-preview">
+          <span>
+            Cron 实时预览：<code>{cronPreview}</code>
+          </span>
+          <span className="field-hint">
+            {autoCfg.timezone.trim()
+              ? `固定时区模式（CRON_TZ=${autoCfg.timezone.trim()}）`
+              : '当地时区模式（裸 5 段 Cron，随系统当地时间自动切换）'}
+            {' · '}
+            {modelsCfg.digest_model.trim()
+              ? `定时生成模型：--model=${modelsCfg.digest_model.trim()}`
+              : '定时生成模型：跟随宿主默认'}
+          </span>
+        </div>
+
+        <div className="card-note">
           提示：首次启用或修改后，请确认在 Antigravity 左侧 <strong>Automations</strong> 面板中已开启{' '}
           <code>{automation_status?.display_name || 'Daily arXiv Research Digest'}</code>。
         </div>
       </section>
 
-      {/* Card 5: Runtime State, Cache & Config Sharing */}
+      {/* Card 6: Runtime State, Cache & Config Sharing */}
       <section className="panel-card">
         <div className="panel-header">
           <div>

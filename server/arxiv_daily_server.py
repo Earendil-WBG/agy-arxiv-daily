@@ -103,7 +103,7 @@ def _can_create_conversation() -> bool:
 def _create_conversation_via_ls(
     title: str,
     prompt: str,
-    model: str = "pro",
+    model: str = "",
 ) -> dict[str, Any]:
     addr = os.environ.get("ANTIGRAVITY_LS_ADDRESS", "").strip()
     token = os.environ.get("ANTIGRAVITY_CSRF_TOKEN", "").strip()
@@ -117,8 +117,9 @@ def _create_conversation_via_ls(
         "tags": ["arxiv-daily"],
         "prompt": [{"text": prompt}],
     }
-    if model and model != "default":
-        body["model"] = model
+    clean_model = (model or "").strip()
+    if clean_model and clean_model.lower() != "default":
+        body["model"] = clean_model
     proj = os.environ.get("ANTIGRAVITY_PROJECT_ID", "").strip()
     if proj:
         body["projectId"] = proj
@@ -429,24 +430,27 @@ def app_reset_state(
 )
 def app_sync_automation(
     schedule_time: str = "16:00",
-    timezone_name: str = "America/New_York",
+    timezone_name: str = "",
     weekdays_only: bool = False,
-    default_model: str = "pro",
+    digest_model: str | None = None,
+    default_model: str | None = None,
 ) -> types.CallToolResult:
     st = get_storage()
-    saved_cfg = st.save_config(
-        {
-            "automation": {
-                "schedule_time": schedule_time,
-                "timezone": timezone_name,
-                "weekdays_only": weekdays_only,
-                "default_model": default_model,
-            }
+    patch: dict[str, Any] = {
+        "automation": {
+            "schedule_time": schedule_time,
+            "timezone": timezone_name,
+            "weekdays_only": weekdays_only,
         }
-    )
+    }
+    effective_model = digest_model if digest_model is not None else default_model
+    if effective_model is not None:
+        patch["models"] = {"digest_model": effective_model}
+    saved_cfg = st.save_config(patch)
     status = sync_automation_sidecar(
         saved_cfg.get("automation") or {},
         plugin_root=PLUGIN_ROOT,
+        digest_model=(saved_cfg.get("models") or {}).get("digest_model", ""),
     )
     return _ok_result(
         "Synchronized scheduled automation sidecar",
@@ -497,7 +501,7 @@ def app_toggle_interaction(
 def app_start_new_chat(
     title: str,
     prompt: str,
-    model: str = "pro",
+    model: str = "",
 ) -> types.CallToolResult:
     res = _create_conversation_via_ls(title=title, prompt=prompt, model=model)
     return _ok_result(

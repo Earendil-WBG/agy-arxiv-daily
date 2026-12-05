@@ -268,7 +268,7 @@ export function AppView() {
         customQuestion,
         activeConfig?.output?.qa_focus_hint,
       );
-      const model = activeConfig?.automation?.default_model ?? 'pro';
+      const model = activeConfig?.models?.qa_model ?? '';
       const app = appRef.current;
 
       if (app && canMessage) {
@@ -315,7 +315,7 @@ export function AppView() {
   const handleRunManualDigest = useCallback(async () => {
     const prompt =
       '请立即使用 arxiv-daily-digest 技能执行一次 arXiv 每日摘要生成（若今日 arXiv 无更新可使用 force=true 拉取最新批次作为预览），保存后刷新 arXiv Daily 面板。';
-    const model = activeConfig?.automation?.default_model ?? 'pro';
+    const model = activeConfig?.models?.digest_model ?? '';
     const app = appRef.current;
 
     if (app && canMessage) {
@@ -443,7 +443,7 @@ export function AppView() {
   );
 
   const handleSyncAutomation = useCallback(
-    async (autoCfg: ProfileConfig['automation']) => {
+    async (autoCfg: ProfileConfig['automation'], digestModel: string) => {
       const res = await callTool<{
         ok?: boolean;
         config?: ProfileConfig;
@@ -452,7 +452,7 @@ export function AppView() {
         schedule_time: autoCfg.schedule_time,
         timezone_name: autoCfg.timezone,
         weekdays_only: autoCfg.weekdays_only,
-        default_model: autoCfg.default_model,
+        digest_model: digestModel,
       });
       if (res?.ok) {
         setProfile((prev) =>

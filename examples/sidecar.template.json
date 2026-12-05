@@ -1,7 +1,7 @@
 {
   "builtin": "schedule",
   "args": [
-    "CRON_TZ=__TIMEZONE__ 0 16 * * *",
+    "0 16 * * *",
     "agentapi",
     "new-conversation",
     "--",
@@ -9,7 +9,7 @@
   ],
   "restart_policy": "always",
   "display_name": "Daily arXiv Research Digest",
-  "description": "Every day at 4:00 PM (__TIMEZONE__), checks whether arXiv has new announcements and generates a personalized 3-tier digest weighted by Zotero (1a), past publications (1b), and current research (1c).",
+  "description": "Every day at 4:00 PM (local time), checks whether arXiv has new announcements and generates a personalized 3-tier digest weighted by Zotero (1a), past publications (1b), and current research (1c).",
   "agent_permissions": {
     "access_grants": [
       "read_file(__HOME__/.gemini/config/plugins/arxiv-daily/skills/arxiv-daily-digest/SKILL.md)",
