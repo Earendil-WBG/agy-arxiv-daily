@@ -716,49 +716,49 @@ export function AppView() {
               <div className="attribution-grid">
                 <div className="attr-card">
                   <div className="attr-head">
-                    <span>1a · Zotero 文献库</span>
-                    <span>{clampPct(attr.zotero_1a_score)}%</span>
+                    <span>Zotero 文献库</span>
+                    <span>{clampPct(attr.zotero_score)}%</span>
                   </div>
                   <div className="attr-bar">
                     <div
-                      className="attr-fill s1a"
-                      style={{ width: `${clampPct(attr.zotero_1a_score)}%` }}
+                      className="attr-fill zotero"
+                      style={{ width: `${clampPct(attr.zotero_score)}%` }}
                     />
                   </div>
                   <div className="attr-text">
-                    {attr.zotero_1a_reason || '与 Zotero 已有收藏关联较弱'}
+                    {attr.zotero_reason || '与 Zotero 已有收藏关联较弱'}
                   </div>
                 </div>
 
                 <div className="attr-card">
                   <div className="attr-head">
-                    <span>1b · 既往出版</span>
-                    <span>{clampPct(attr.publications_1b_score)}%</span>
+                    <span>既往发表</span>
+                    <span>{clampPct(attr.publications_score)}%</span>
                   </div>
                   <div className="attr-bar">
                     <div
-                      className="attr-fill s1b"
-                      style={{ width: `${clampPct(attr.publications_1b_score)}%` }}
+                      className="attr-fill publications"
+                      style={{ width: `${clampPct(attr.publications_score)}%` }}
                     />
                   </div>
                   <div className="attr-text">
-                    {attr.publications_1b_reason || '尚未录入既往出版或与既往工作关联较弱'}
+                    {attr.publications_reason || '尚未录入既往发表或与既往工作关联较弱'}
                   </div>
                 </div>
 
                 <div className="attr-card">
                   <div className="attr-head">
-                    <span>1c · 当前研究</span>
-                    <span>{clampPct(attr.current_research_1c_score)}%</span>
+                    <span>当前研究</span>
+                    <span>{clampPct(attr.current_research_score)}%</span>
                   </div>
                   <div className="attr-bar">
                     <div
-                      className="attr-fill s1c"
-                      style={{ width: `${clampPct(attr.current_research_1c_score)}%` }}
+                      className="attr-fill current-research"
+                      style={{ width: `${clampPct(attr.current_research_score)}%` }}
                     />
                   </div>
                   <div className="attr-text">
-                    {attr.current_research_1c_reason || '与当前研究方向关联较弱'}
+                    {attr.current_research_reason || '与当前研究方向关联较弱'}
                   </div>
                 </div>
               </div>
@@ -855,7 +855,7 @@ export function AppView() {
           <div>
             <div className="brand-title">arXiv Daily</div>
             <div className="brand-sub">
-              {primaryLabel} 个性化追踪 · 1a Zotero / 1b 出版 / 1c 当前研究
+              {primaryLabel} 个性化追踪 · Zotero / 既往发表 / 当前研究
             </div>
           </div>
         </div>
@@ -926,14 +926,14 @@ export function AppView() {
             <div className="empty-state">
               <h3>还没有生成的 arXiv 日报</h3>
               <p>
-                先在「设置」里选择你的学科订阅分类并检查 Zotero 连接，并在「研究画像」中填写既往出版（1b）与当前研究方向（1c），然后即可立即试跑第一期日报。
+                先在「设置」里选择你的学科订阅分类并检查 Zotero 连接，并在「研究画像」中填写既往发表与当前研究方向，然后即可立即试跑第一期日报。
               </p>
               <div className="action-group" style={{ justifyContent: 'center' }}>
                 <button type="button" className="btn btn-primary" onClick={handleRunManualDigest}>
                   立即生成第一期日报
                 </button>
                 <button type="button" className="btn" onClick={() => setActiveTab('profile')}>
-                  配置研究画像 (1a/1b/1c)
+                  配置研究画像
                 </button>
                 <button type="button" className="btn" onClick={() => setActiveTab('settings')}>
                   打开系统设置

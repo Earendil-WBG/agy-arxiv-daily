@@ -4,7 +4,7 @@ This file provides guidance for AI coding agents working in the `agy-arxiv-daily
 
 ## 1. Project Overview & Layout
 
-`agy-arxiv-daily` (plugin ID `arxiv-daily`) is a local-first Antigravity Plugin, MCP App, and scheduled automation system for personalized daily arXiv digests weighted by `1a` (Zotero library), `1b` (past publications), and `1c` (current research). It runs locally without requiring external LLM API keys.
+`agy-arxiv-daily` (plugin ID `arxiv-daily`) is a local-first Antigravity Plugin, MCP App, and scheduled automation system for personalized daily arXiv digests weighted by Zotero library, past publications, and current research. It runs locally without requiring external LLM API keys.
 
 ```text
 agy-arxiv-daily/
@@ -31,7 +31,7 @@ agy-arxiv-daily/
     ├── src/App.tsx                    # Main UI, MCP App SDK integration, Digest/Bookmarks/Profile/Settings tabs
     ├── src/types.ts                   # Shared TypeScript interfaces for digests, profile & config
     ├── src/presets.ts                 # Multi-discipline presets, arXiv categories & export sanitizer
-    ├── src/components/ProfileTab.tsx  # 1a/1b/1c research profile & Zotero collection scope
+    ├── src/components/ProfileTab.tsx  # Research profile (Zotero, publications, current research) & collection scope
     ├── src/components/SettingsTab.tsx # Feeds, output/Q&A, Zotero connection, automation & state controls
     ├── src/main.tsx
     ├── src/styles.css

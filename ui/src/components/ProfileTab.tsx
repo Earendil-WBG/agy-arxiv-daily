@@ -34,9 +34,9 @@ export function ProfileTab({
   const { config, publications, current_research, zotero_preview } = profile;
   const weights = config.weights;
   const wSum =
-    (weights.zotero_1a || 0) +
-      (weights.publications_1b || 0) +
-      (weights.current_research_1c || 0) || 1;
+    (weights.zotero || 0) +
+      (weights.publications || 0) +
+      (weights.current_research || 0) || 1;
 
   const currentPreset = getPresetById(config.arxiv?.preset_id) ?? DISCIPLINE_PRESETS[0];
   const filterMode = config.zotero.filter_mode === 'include' ? 'include' : 'exclude';
@@ -96,9 +96,11 @@ export function ProfileTab({
     }
     setConfirmTemplate(false);
     onChangeProfile((prev) =>
-      prev ? { ...prev, current_research: currentPreset.sample_1c_markdown } : prev,
+      prev
+        ? { ...prev, current_research: currentPreset.sample_current_research_markdown }
+        : prev,
     );
-    onShowToast(`已填入「${currentPreset.label}」1c 参考模板（记得点击保存）`);
+    onShowToast(`已填入「${currentPreset.label}」当前研究模板（记得点击保存）`);
   };
 
   const addPublication = () => {
@@ -139,7 +141,7 @@ export function ProfileTab({
       <section className="panel-card">
         <div className="panel-header">
           <div>
-            <div className="panel-title">三源推荐优先级权重（1a / 1b / 1c）</div>
+            <div className="panel-title">三源推荐优先级权重</div>
             <div className="panel-sub">调整三个个人学术数据源在相关性排序中的相对权重</div>
           </div>
           <button
@@ -153,47 +155,47 @@ export function ProfileTab({
         </div>
 
         <div className="weight-row">
-          <span>1c · 当前研究</span>
+          <span>当前研究</span>
           <input
             type="range"
             min={0}
             max={100}
-            value={Math.round((weights.current_research_1c || 0) * 100)}
-            onChange={(e) => updateWeight('current_research_1c', Number(e.target.value) / 100)}
+            value={Math.round((weights.current_research || 0) * 100)}
+            onChange={(e) => updateWeight('current_research', Number(e.target.value) / 100)}
           />
-          <strong>{Math.round(((weights.current_research_1c || 0) / wSum) * 100)}%</strong>
+          <strong>{Math.round(((weights.current_research || 0) / wSum) * 100)}%</strong>
         </div>
 
         <div className="weight-row">
-          <span>1b · 既往出版</span>
+          <span>既往发表</span>
           <input
             type="range"
             min={0}
             max={100}
-            value={Math.round((weights.publications_1b || 0) * 100)}
-            onChange={(e) => updateWeight('publications_1b', Number(e.target.value) / 100)}
+            value={Math.round((weights.publications || 0) * 100)}
+            onChange={(e) => updateWeight('publications', Number(e.target.value) / 100)}
           />
-          <strong>{Math.round(((weights.publications_1b || 0) / wSum) * 100)}%</strong>
+          <strong>{Math.round(((weights.publications || 0) / wSum) * 100)}%</strong>
         </div>
 
         <div className="weight-row">
-          <span>1a · Zotero 文献库</span>
+          <span>Zotero 文献库</span>
           <input
             type="range"
             min={0}
             max={100}
-            value={Math.round((weights.zotero_1a || 0) * 100)}
-            onChange={(e) => updateWeight('zotero_1a', Number(e.target.value) / 100)}
+            value={Math.round((weights.zotero || 0) * 100)}
+            onChange={(e) => updateWeight('zotero', Number(e.target.value) / 100)}
           />
-          <strong>{Math.round(((weights.zotero_1a || 0) / wSum) * 100)}%</strong>
+          <strong>{Math.round(((weights.zotero || 0) / wSum) * 100)}%</strong>
         </div>
       </section>
 
-      {/* 1c Current Research */}
+      {/* Current Research */}
       <section className="panel-card">
         <div className="panel-header">
           <div>
-            <div className="panel-title">1c · 当前研究方向（Markdown）</div>
+            <div className="panel-title">当前研究方向（Markdown）</div>
             <div className="panel-sub">
               描述正在推进的课题、关注模型/任务、偏好方法与负向过滤词；在中文术语旁附带英文关键词可提高预筛选准确度
             </div>
@@ -232,7 +234,7 @@ export function ProfileTab({
               disabled={saving}
               onClick={() => void onSaveProfile(profile)}
             >
-              保存 1c
+              保存当前研究
             </button>
           </div>
         </div>
@@ -248,11 +250,11 @@ export function ProfileTab({
         />
       </section>
 
-      {/* 1b Past Publications */}
+      {/* Past Publications */}
       <section className="panel-card">
         <div className="panel-header">
           <div>
-            <div className="panel-title">1b · 既往发表论文 ({publications.length})</div>
+            <div className="panel-title">既往发表论文 ({publications.length})</div>
             <div className="panel-sub">录入你已发表或已完成的代表性论文，作为长期研究兴趣的高精度锚点</div>
           </div>
           <div className="action-group">
@@ -265,14 +267,14 @@ export function ProfileTab({
               disabled={saving}
               onClick={() => void onSaveProfile(profile)}
             >
-              保存 1b
+              保存既往发表
             </button>
           </div>
         </div>
 
         {publications.length === 0 ? (
           <div style={{ fontSize: 13, color: 'var(--text-tertiary)', padding: '8px 0' }}>
-            暂未录入既往出版。点击“+ 添加论文”手动填写，或在对话中把论文标题 / arXiv ID 发给 Agent 协助补全。
+            暂未录入既往发表。点击“+ 添加论文”手动填写，或在对话中把论文标题 / arXiv ID 发给 Agent 协助补全。
           </div>
         ) : (
           publications.map((pub, idx) => (
@@ -333,11 +335,11 @@ export function ProfileTab({
         )}
       </section>
 
-      {/* 1a Zotero Collections Scope */}
+      {/* Zotero Collections Scope */}
       <section className="panel-card">
         <div className="panel-header">
           <div>
-            <div className="panel-title">1a · Zotero 文献分类纳入范围</div>
+            <div className="panel-title">Zotero 文献分类纳入范围</div>
             <div className="panel-sub">
               选择哪些 Zotero 分类参与每日推荐画像（底层路径与 API 密钥请在「设置」中配置）
             </div>

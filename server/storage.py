@@ -33,9 +33,9 @@ _MODEL_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$")
 
 DEFAULT_CONFIG: dict[str, Any] = {
     "weights": {
-        "zotero_1a": 0.25,
-        "publications_1b": 0.25,
-        "current_research_1c": 0.50,
+        "zotero": 0.25,
+        "publications": 0.25,
+        "current_research": 0.50,
     },
     "zotero": {
         "mode": "auto",  # "auto" | "sqlite" | "api" | "disabled"
@@ -78,7 +78,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
             "重点讲解：\n"
             "1. 核心科学问题、理论模型/方法框架与主要结论\n"
             "2. 关键推导、实验或数值验证细节\n"
-            "3. 与我的研究背景（1a/1b/1c）的潜在联系或启发"
+            "3. 与我的研究背景（Zotero 文献库、既往发表与当前研究）的潜在联系或启发"
         ),
         "qa_presets": [
             "总结这篇文章的核心问题、关键方法与主要结论",
@@ -97,7 +97,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
     },
 }
 
-DEFAULT_CURRENT_RESEARCH_MD = """# 当前研究方向 (1c)
+DEFAULT_CURRENT_RESEARCH_MD = """# 当前研究方向
 
 > 在这里描述你正在推进的课题、关注的核心问题、研究方法与希望降权的方向。
 > 每天生成 arXiv 摘要时，系统默认会赋予这里最高的参考权重。
@@ -179,10 +179,12 @@ def _normalize_config(
     user = raw_user if isinstance(raw_user, dict) else {}
 
     # Weights
-    w = cfg["weights"]
-    w["zotero_1a"] = _clamp_float(w.get("zotero_1a"), 0.25, 0.0, 1.0)
-    w["publications_1b"] = _clamp_float(w.get("publications_1b"), 0.25, 0.0, 1.0)
-    w["current_research_1c"] = _clamp_float(w.get("current_research_1c"), 0.50, 0.0, 1.0)
+    w = cfg["weights"] if isinstance(cfg.get("weights"), dict) else {}
+    cfg["weights"] = {
+        "zotero": _clamp_float(w.get("zotero"), 0.25, 0.0, 1.0),
+        "publications": _clamp_float(w.get("publications"), 0.25, 0.0, 1.0),
+        "current_research": _clamp_float(w.get("current_research"), 0.50, 0.0, 1.0),
+    }
 
     # Zotero
     z = cfg["zotero"]
@@ -346,12 +348,12 @@ def sync_automation_sidecar(
         "(1) Call check_arxiv_updates(force=false) on the arxiv-daily_reader MCP server first; "
         "if has_updates is false, report briefly that arXiv has no new announcements today and exit "
         "without writing a duplicate digest. "
-        "(2) Otherwise call fetch_daily_candidates(force=false) to retrieve the user's weighted 1a "
-        "(Zotero), 1b (past publications), and 1c (current research) profile, output preferences, "
+        "(2) Otherwise call fetch_daily_candidates(force=false) to retrieve the user's weighted "
+        "research profile (Zotero library, past publications, and current research), output preferences, "
         "plus Tier 1, Tier 2, and Tier 3 candidates. "
         "(3) Synthesize an executive briefing and curated Tier 1/2/3 paper recommendations following "
         "profile.output_preferences with TLDR, relevance_score, relevance_stars, and explicit "
-        "1a/1b/1c attribution breakdowns. "
+        "per-source attribution breakdowns (Zotero, past publications, current research). "
         "(4) Persist via save_daily_digest(digest=..., mark_seen=true) and call "
         "open_arxiv_daily(date=...) so the digest is ready in the arXiv Daily reader."
     )
@@ -370,8 +372,8 @@ def sync_automation_sidecar(
         "display_name": "Daily arXiv Research Digest",
         "description": (
             f"{cadence_label} at {schedule_time} ({tz_label}), checks whether arXiv has new "
-            "announcements and generates a personalized 3-tier digest weighted by Zotero (1a), "
-            "past publications (1b), and current research (1c)."
+            "announcements and generates a personalized 3-tier digest weighted by Zotero library, "
+            "past publications, and current research."
         ),
         "agent_permissions": {
             "access_grants": [

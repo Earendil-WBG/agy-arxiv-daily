@@ -13,7 +13,7 @@ export interface DisciplinePreset {
   };
   qa_focus_hint: string;
   qa_presets: string[];
-  sample_1c_markdown: string;
+  sample_current_research_markdown: string;
 }
 
 export const DISCIPLINE_PRESETS: DisciplinePreset[] = [
@@ -33,13 +33,13 @@ export const DISCIPLINE_PRESETS: DisciplinePreset[] = [
     ],
     candidate_pool: { max_tier1: 75, max_tier2: 50, max_tier3: 18 },
     qa_focus_hint:
-      '重点讲解：\n1. 核心物理图像、模型哈密顿量、对称性与主要结论\n2. 关键解析推导或数值方法（如 DMRG、QMC、ED、张量网络等）\n3. 与我的研究背景（1a/1b/1c）的潜在联系或启发',
+      '重点讲解：\n1. 核心物理图像、模型哈密顿量、对称性与主要结论\n2. 关键解析推导或数值方法（如 DMRG、QMC、ED、张量网络等）\n3. 与我的研究背景（研究画像）的潜在联系或启发',
     qa_presets: [
       '总结它的核心哈密顿量、对称性与关键结论',
       '这篇文章与我当前研究有哪些可借鉴之处？',
       '检查这篇文章的主要近似假设与适用局限',
     ],
-    sample_1c_markdown: `# 当前研究方向 (1c)
+    sample_current_research_markdown: `# 当前研究方向
 
 ## 正在进行的课题
 - （示例：研究强关联/阻挫量子磁体或非常规超导体的低能激发与相图）
@@ -62,13 +62,13 @@ export const DISCIPLINE_PRESETS: DisciplinePreset[] = [
     secondary_categories: ['cond-mat.quant-gas', 'cond-mat.str-el', 'physics.optics', 'cs.IT'],
     candidate_pool: { max_tier1: 90, max_tier2: 50, max_tier3: 18 },
     qa_focus_hint:
-      '重点讲解：\n1. 量子方案/协议设计、纠错码或物理平台及核心指标\n2. 关键数学推导、噪声模型或实验实现约束\n3. 与我的研究背景（1a/1b/1c）的潜在联系或启发',
+      '重点讲解：\n1. 量子方案/协议设计、纠错码或物理平台及核心指标\n2. 关键数学推导、噪声模型或实验实现约束\n3. 与我的研究背景（研究画像）的潜在联系或启发',
     qa_presets: [
       '梳理该量子协议/纠错方案的核心机制与阈值指标',
       '分析噪声模型、资源开销及实验可扩展性',
       '这篇文章与我当前研究有哪些可借鉴之处？',
     ],
-    sample_1c_markdown: `# 当前研究方向 (1c)
+    sample_current_research_markdown: `# 当前研究方向
 
 ## 正在进行的课题
 - （示例：容错量子纠错码设计、量子多体模拟或非平衡态纠缠动力学）
@@ -91,13 +91,13 @@ export const DISCIPLINE_PRESETS: DisciplinePreset[] = [
     secondary_categories: ['hep-ph', 'astro-ph.CO', 'math-ph', 'cond-mat.str-el'],
     candidate_pool: { max_tier1: 80, max_tier2: 50, max_tier3: 18 },
     qa_focus_hint:
-      '重点讲解：\n1. 理论框架、作用量/对称性结构与核心解析结论\n2. 关键推导步骤、重整化/边界条件或非微扰技巧\n3. 与我的研究背景（1a/1b/1c）的潜在联系或启发',
+      '重点讲解：\n1. 理论框架、作用量/对称性结构与核心解析结论\n2. 关键推导步骤、重整化/边界条件或非微扰技巧\n3. 与我的研究背景（研究画像）的潜在联系或启发',
     qa_presets: [
       '梳理作用量、对称性与核心非微扰结论',
       '这篇文章的关键推导技巧或猜想依据是什么？',
       '检查主要假设、规范选择与边界条件限制',
     ],
-    sample_1c_markdown: `# 当前研究方向 (1c)
+    sample_current_research_markdown: `# 当前研究方向
 
 ## 正在进行的课题
 - （示例：AdS/CFT 全息纠缠熵、散射振幅或黑洞信息悖论）
@@ -120,13 +120,13 @@ export const DISCIPLINE_PRESETS: DisciplinePreset[] = [
     secondary_categories: ['cs.AI', 'cs.CV', 'stat.ML', 'cs.RO'],
     candidate_pool: { max_tier1: 150, max_tier2: 80, max_tier3: 20 },
     qa_focus_hint:
-      '重点讲解：\n1. 问题定义、核心模型架构/算法创新与主要实验结论\n2. 训练策略、Baseline 对比、消融实验与算力开销\n3. 与我的研究背景（1a/1b/1c）的潜在联系或可复现性',
+      '重点讲解：\n1. 问题定义、核心模型架构/算法创新与主要实验结论\n2. 训练策略、Baseline 对比、消融实验与算力开销\n3. 与我的研究背景（研究画像）的潜在联系或可复现性',
     qa_presets: [
       '总结核心架构创新、训练方法与关键实验结论',
       '对比文中 Baseline 与消融实验，效果提升来自哪里？',
       '分析该方法的计算开销、假设局限与可复现性',
     ],
-    sample_1c_markdown: `# 当前研究方向 (1c)
+    sample_current_research_markdown: `# 当前研究方向
 
 ## 正在进行的课题
 - （示例：高效大模型推理、多模态 Agent 规划或科学机器学习 AI4Science）
@@ -149,13 +149,13 @@ export const DISCIPLINE_PRESETS: DisciplinePreset[] = [
     secondary_categories: ['math.DG', 'math.AG', 'math.CO', 'math.ST', 'math-ph'],
     candidate_pool: { max_tier1: 80, max_tier2: 50, max_tier3: 15 },
     qa_focus_hint:
-      '重点讲解：\n1. 主要定理陈述、核心猜想背景与关键条件\n2. 证明的核心思想、关键引理与技术障碍突破\n3. 与我的研究背景（1a/1b/1c）的潜在联系或推广方向',
+      '重点讲解：\n1. 主要定理陈述、核心猜想背景与关键条件\n2. 证明的核心思想、关键引理与技术障碍突破\n3. 与我的研究背景（研究画像）的潜在联系或推广方向',
     qa_presets: [
       '精炼陈述核心定理条件与主要证明思路',
       '证明中最关键的技术引理或新估计是什么？',
       '这些结论在哪些边界条件下可能继续推广？',
     ],
-    sample_1c_markdown: `# 当前研究方向 (1c)
+    sample_current_research_markdown: `# 当前研究方向
 
 ## 正在进行的课题
 - （示例：随机偏微分方程适定性、高维统计极限或几何分析）
@@ -178,13 +178,13 @@ export const DISCIPLINE_PRESETS: DisciplinePreset[] = [
     secondary_categories: ['cond-mat.soft', 'physics.bio-ph', 'q-bio.NC', 'cs.LG'],
     candidate_pool: { max_tier1: 75, max_tier2: 50, max_tier3: 18 },
     qa_focus_hint:
-      '重点讲解：\n1. 研究的生物/化学体系、科学问题与核心发现\n2. 分子模拟/采样/机器学习力场或实验验证方法\n3. 与我的研究背景（1a/1b/1c）的潜在联系或启发',
+      '重点讲解：\n1. 研究的生物/化学体系、科学问题与核心发现\n2. 分子模拟/采样/机器学习力场或实验验证方法\n3. 与我的研究背景（研究画像）的潜在联系或启发',
     qa_presets: [
       '总结研究的分子体系、计算/实验方法与核心发现',
       '模拟采样精度、力场参数化或数据集验证是否充分？',
       '这篇文章与我当前研究有哪些可借鉴之处？',
     ],
-    sample_1c_markdown: `# 当前研究方向 (1c)
+    sample_current_research_markdown: `# 当前研究方向
 
 ## 正在进行的课题
 - （示例：蛋白质构象动力学模拟、AI 辅助分子生成或软物质自组装）

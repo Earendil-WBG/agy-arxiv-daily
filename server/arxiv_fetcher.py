@@ -297,9 +297,9 @@ def _build_profile_term_weights(
     current_research_md: str,
     weights: dict[str, float],
 ) -> Counter[str]:
-    w1a = float(weights.get("zotero_1a", 0.25))
-    w1b = float(weights.get("publications_1b", 0.25))
-    w1c = float(weights.get("current_research_1c", 0.50))
+    w_zotero = float(weights.get("zotero", 0.25))
+    w_publications = float(weights.get("publications", 0.25))
+    w_current_research = float(weights.get("current_research", 0.50))
 
     scores: Counter[str] = Counter()
 
@@ -313,10 +313,10 @@ def _build_profile_term_weights(
         for tok, cnt in counts.items():
             scores[tok] += weight * (cnt / norm)
 
-    # 1c current research
-    _add_terms(current_research_md, w1c * 4.0)
+    # Current research
+    _add_terms(current_research_md, w_current_research * 4.0)
 
-    # 1b publications
+    # Past publications
     for pub in publications:
         pub_text = " ".join(
             [
@@ -325,9 +325,9 @@ def _build_profile_term_weights(
                 " ".join(pub.get("keywords") or []),
             ]
         )
-        _add_terms(pub_text, w1b * 3.0)
+        _add_terms(pub_text, w_publications * 3.0)
 
-    # 1a zotero library (decay slightly by recency)
+    # Zotero library (decay slightly by recency)
     for idx, item in enumerate(zotero_items[:120]):
         recency = 1.0 if idx < 30 else (0.7 if idx < 70 else 0.4)
         z_text = " ".join(
@@ -338,7 +338,7 @@ def _build_profile_term_weights(
                 (item.get("abstract") or "")[:300],
             ]
         )
-        _add_terms(z_text, w1a * recency * 0.25)
+        _add_terms(z_text, w_zotero * recency * 0.25)
 
     return scores
 

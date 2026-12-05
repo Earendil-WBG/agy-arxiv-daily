@@ -777,7 +777,7 @@ export function SettingsTab({
       <section className="panel-card">
         <div className="panel-header">
           <div>
-            <div className="panel-title">数据源底层连接（1a · Zotero）</div>
+            <div className="panel-title">数据源底层连接（Zotero）</div>
             <div className="panel-sub">
               支持 macOS / Linux / Windows / WSL 自动只读拷贝 zotero.sqlite（绝不锁库），或使用 Zotero Web API
             </div>
@@ -829,7 +829,7 @@ export function SettingsTab({
               <option value="auto">Auto（优先本地 SQLite，不可用时回退 API）</option>
               <option value="sqlite">仅本地 SQLite (macOS / Linux / WSL)</option>
               <option value="api">仅 Zotero Web API</option>
-              <option value="disabled">停用 Zotero（仅用 1b / 1c）</option>
+              <option value="disabled">停用 Zotero（仅用既往发表与当前研究）</option>
             </select>
           </label>
 
@@ -1238,7 +1238,7 @@ export function SettingsTab({
                 checked={exportIncludePersonal}
                 onChange={(e) => setExportIncludePersonal(e.target.checked)}
               />
-              <span>同时包含个人研究画像 (1b & 1c)</span>
+              <span>同时包含个人研究画像（既往发表与当前研究）</span>
             </label>
             <div className="action-group">
               <button type="button" className="btn" onClick={() => void handleExportConfig()}>

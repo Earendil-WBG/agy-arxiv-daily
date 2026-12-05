@@ -228,7 +228,7 @@ def arxiv_daily_app_html() -> str:
     description=(
         "Open the interactive arXiv Daily reader UI showing the daily executive briefing, "
         "3-tier personalized paper recommendations (primary categories, cross-section, landmark), "
-        "historical archive, 1a/1b/1c research profile, and plugin settings."
+        "historical archive, research profile, and plugin settings."
     ),
     meta=PANE_META,
 )
@@ -314,7 +314,7 @@ def app_get_digest(date: str | None = None) -> types.CallToolResult:
 @mcp.tool(
     name="app_get_profile",
     title="Load Research Profile",
-    description="App-only tool to fetch full 1a/1b/1c research profile, weights, and Zotero status.",
+    description="App-only tool to fetch the full research profile, weights, and Zotero status.",
     meta=APP_ONLY_META,
 )
 def app_get_profile() -> types.CallToolResult:
@@ -352,7 +352,7 @@ def app_get_profile() -> types.CallToolResult:
 @mcp.tool(
     name="app_save_profile",
     title="Save Research Profile",
-    description="App-only tool to persist edits to config weights, Zotero settings, publications (1b), or current research (1c).",
+    description="App-only tool to persist edits to config weights, Zotero settings, past publications, or current research.",
     meta=APP_ONLY_META,
 )
 def app_save_profile(
@@ -554,8 +554,8 @@ def check_arxiv_updates(force: bool = False) -> str:
     description=(
         "Fetch today's pre-ranked arXiv candidates across Tier 1 (configured primary categories), "
         "Tier 2 (configured secondary categories), and Tier 3 (cross-field "
-        "landmark/trending papers), together with the user's weighted 1a (Zotero), "
-        "1b (past publications), and 1c (current research) profile."
+        "landmark/trending papers), together with the user's weighted research profile "
+        "(Zotero library, past publications, and current research)."
     ),
 )
 def fetch_daily_candidates(
@@ -606,7 +606,7 @@ def fetch_daily_candidates(
             "weights": cfg.get("weights"),
             "arxiv_config": cfg.get("arxiv"),
             "output_preferences": cfg.get("output"),
-            "1a_zotero": {
+            "zotero": {
                 "ok": zotero.get("ok"),
                 "source": zotero.get("source"),
                 "error": zotero.get("error"),
@@ -618,8 +618,8 @@ def fetch_daily_candidates(
                 ],
                 "recent_papers": compact_zotero_items,
             },
-            "1b_publications": pubs,
-            "1c_current_research": current_research,
+            "publications": pubs,
+            "current_research": current_research,
         },
         "candidates": candidates,
     }
@@ -681,7 +681,7 @@ def fetch_paper_details(
 @mcp.tool(
     name="get_research_profile",
     title="Get Research Profile",
-    description="Read the user's current 1a/1b/1c research profile, weights, and Zotero configuration.",
+    description="Read the user's current research profile (Zotero config, past publications, current research) and preference weights.",
 )
 def get_research_profile() -> str:
     st = get_storage()
@@ -692,8 +692,8 @@ def get_research_profile() -> str:
     return json.dumps(
         {
             "config": _public_config(cfg),
-            "publications_1b": st.get_publications(),
-            "current_research_1c": st.get_current_research(),
+            "publications": st.get_publications(),
+            "current_research": st.get_current_research(),
             "zotero_status": {
                 "ok": z_preview.get("ok"),
                 "source": z_preview.get("source"),
@@ -715,8 +715,8 @@ def get_research_profile() -> str:
     name="update_research_profile",
     title="Update Research Profile",
     description=(
-        "Update the user's 1b past publications, 1c current research markdown, or "
-        "1a/1b/1c preference weights / Zotero configuration."
+        "Update the user's past publications, current research markdown, "
+        "preference weights, or Zotero configuration."
     ),
 )
 def update_research_profile(
@@ -735,8 +735,8 @@ def update_research_profile(
         {
             "ok": True,
             "config": _public_config(st.get_config()),
-            "publications_1b": st.get_publications(),
-            "current_research_1c_length": len(st.get_current_research()),
+            "publications": st.get_publications(),
+            "current_research_length": len(st.get_current_research()),
         },
         ensure_ascii=False,
         indent=2,

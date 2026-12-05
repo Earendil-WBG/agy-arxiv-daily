@@ -506,9 +506,9 @@ textarea {
   border-radius: 999px;
 }
 
-.attr-fill.s1a { background: var(--success); }
-.attr-fill.s1b { background: var(--warning); }
-.attr-fill.s1c { background: var(--accent); }
+.attr-fill.zotero { background: var(--success); }
+.attr-fill.publications { background: var(--warning); }
+.attr-fill.current-research { background: var(--accent); }
 .attr-fill.t3 { background: var(--purple); }
 
 .attr-text {

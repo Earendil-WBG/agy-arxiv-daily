@@ -36,7 +36,13 @@ class TestStorage(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             st = Storage(tmp)
             cfg = st.get_config()
-            self.assertAlmostEqual(cfg["weights"]["current_research_1c"], 0.50)
+            self.assertEqual(
+                set(cfg["weights"].keys()),
+                {"zotero", "publications", "current_research"},
+            )
+            self.assertAlmostEqual(cfg["weights"]["zotero"], 0.25)
+            self.assertAlmostEqual(cfg["weights"]["publications"], 0.25)
+            self.assertAlmostEqual(cfg["weights"]["current_research"], 0.50)
 
             pubs = st.save_publications(
                 [
@@ -408,7 +414,7 @@ class TestArxivParsers(unittest.TestCase):
         self.assertEqual(papers[0]["announce_type"], "new")
 
         weights = _build_profile_term_weights(
-            [], [], "Kitaev spin liquid on triangular lattice", {"current_research_1c": 1.0}
+            [], [], "Kitaev spin liquid on triangular lattice", {"current_research": 1.0}
         )
         self.assertGreater(_lexical_score(papers[0], weights), 0.0)
 

@@ -1,10 +1,10 @@
 export interface AttributionDetail {
-  zotero_1a_score?: number;
-  zotero_1a_reason?: string;
-  publications_1b_score?: number;
-  publications_1b_reason?: string;
-  current_research_1c_score?: number;
-  current_research_1c_reason?: string;
+  zotero_score?: number;
+  zotero_reason?: string;
+  publications_score?: number;
+  publications_reason?: string;
+  current_research_score?: number;
+  current_research_reason?: string;
   landmark_reason?: string;
   summary?: string;
 }
@@ -104,9 +104,9 @@ export interface ZoteroPreview {
 
 export interface ProfileConfig {
   weights: {
-    zotero_1a: number;
-    publications_1b: number;
-    current_research_1c: number;
+    zotero: number;
+    publications: number;
+    current_research: number;
   };
   zotero: {
     mode: string;
