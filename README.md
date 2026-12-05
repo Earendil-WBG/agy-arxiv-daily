@@ -1,5 +1,7 @@
 # arXiv Daily — Antigravity MCP App & Scheduled Digest Plugin
 
+**English** | [简体中文](./README-zh.md)
+
 A personalized daily arXiv digest system built as a native **Antigravity Plugin + MCP App + Scheduled Automation** — running entirely on your local machine and using your Antigravity / Google AI subscription with no external LLM API key required.
 
 ## Highlights
