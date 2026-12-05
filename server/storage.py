@@ -10,6 +10,11 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+try:
+    from usage_tracker import normalize_conversation_id, resolve_digest_token_usage
+except ImportError:  # pragma: no cover - fallback when imported as package
+    from .usage_tracker import normalize_conversation_id, resolve_digest_token_usage
+
 DEFAULT_DATA_DIR = Path.home() / ".gemini" / "config" / "arxiv-daily-data"
 DEFAULT_SIDECAR_PATH = (
     Path.home() / ".gemini" / "config" / "sidecars" / "arxiv-daily-digest" / "sidecar.json"
@@ -413,9 +418,92 @@ def _deep_merge(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any
     return out
 
 
+def _has_token_usage(stats: Any) -> bool:
+    if not isinstance(stats, dict):
+        return False
+    tu = stats.get("token_usage")
+    if not isinstance(tu, dict) or not tu:
+        return False
+    for key in ("input_tokens", "cache_read_tokens", "output_tokens", "total_tokens"):
+        val = tu.get(key)
+        if isinstance(val, (int, float)) and not isinstance(val, bool):
+            return True
+    return False
+
+
+def _normalize_digest(
+    raw: dict[str, Any],
+    *,
+    default_date: str | None = None,
+) -> dict[str, Any]:
+    digest = dict(raw)
+    date_str = str(
+        digest.get("date") or default_date or datetime.now().strftime("%Y-%m-%d")
+    ).strip()
+    digest["date"] = date_str
+    if not digest.get("announcement_date"):
+        digest["announcement_date"] = date_str
+    if digest.get("briefing") is None:
+        digest["briefing"] = ""
+
+    raw_tiers = digest.get("tiers")
+    tiers: dict[str, list[dict[str, Any]]] = (
+        dict(raw_tiers) if isinstance(raw_tiers, dict) else {}
+    )
+    for tier_key in ("tier1", "tier2", "tier3"):
+        papers = tiers.get(tier_key)
+        if not isinstance(papers, list):
+            papers = []
+        norm_papers: list[dict[str, Any]] = []
+        for item in papers:
+            if not isinstance(item, dict):
+                continue
+            p = dict(item)
+            aid = str(p.get("arxiv_id", "")).strip()
+            p.setdefault("bookmarked", False)
+            p.setdefault("feedback", None)
+            p.setdefault("arxiv_url", f"https://arxiv.org/abs/{aid}" if aid else "")
+            p.setdefault("pdf_url", f"https://arxiv.org/pdf/{aid}" if aid else "")
+            norm_papers.append(p)
+        tiers[tier_key] = norm_papers
+    digest["tiers"] = tiers
+
+    raw_stats = digest.get("stats")
+    stats: dict[str, Any] = dict(raw_stats) if isinstance(raw_stats, dict) else {}
+    stats.setdefault("tier1_count", len(tiers["tier1"]))
+    stats.setdefault("tier2_count", len(tiers["tier2"]))
+    stats.setdefault("tier3_count", len(tiers["tier3"]))
+    digest["stats"] = stats
+
+    top_cid = normalize_conversation_id(digest.get("conversation_id"))
+    tu = stats.get("token_usage")
+    usage_cid = (
+        normalize_conversation_id(tu.get("conversation_id"))
+        if isinstance(tu, dict)
+        else None
+    )
+    effective_cid = top_cid or usage_cid
+    if effective_cid:
+        digest["conversation_id"] = effective_cid
+        if isinstance(tu, dict) and not usage_cid:
+            tu = dict(tu)
+            tu["conversation_id"] = effective_cid
+            stats["token_usage"] = tu
+    else:
+        digest.pop("conversation_id", None)
+
+    return digest
+
+
 class Storage:
-    def __init__(self, data_dir: str | None = None) -> None:
+    def __init__(
+        self,
+        data_dir: str | None = None,
+        *,
+        brain_dir: Path | None = None,
+    ) -> None:
         self.root = get_data_dir(data_dir)
+        self.brain_dir = brain_dir
         self.config_path = self.root / "config.json"
         self.publications_path = self.root / "publications.json"
         self.current_research_path = self.root / "current_research.md"
@@ -586,12 +674,61 @@ class Storage:
         dates.sort(reverse=True)
         return dates
 
-    def get_digest(self, date_str: str | None = None) -> dict[str, Any] | None:
+    def hydrate_digest(
+        self,
+        digest: dict[str, Any],
+        *,
+        persist: bool = True,
+        path: Path | None = None,
+    ) -> dict[str, Any]:
+        """Normalize a digest and lazily backfill missing run telemetry from transcripts."""
+        normalized = _normalize_digest(digest)
+        stats = normalized["stats"]
+
+        # Priority 1: Primary DB (digests/<date>.json) already has token_usage
+        if _has_token_usage(stats):
+            return normalized
+
+        # Priority 2: Fallback to Antigravity transcript.jsonl
+        usage = resolve_digest_token_usage(
+            conversation_id=normalized.get("conversation_id"),
+            generated_at=normalized.get("generated_at"),
+            digest_date=normalized.get("date"),
+            brain_dir=self.brain_dir,
+        )
+        if usage is not None:
+            stats["token_usage"] = usage
+            usage_cid = normalize_conversation_id(usage.get("conversation_id"))
+            if usage_cid:
+                normalized["conversation_id"] = usage_cid
+            if persist:
+                target_path = path or (self.digests_dir / f"{normalized['date']}.json")
+                try:
+                    self._write_json(target_path, normalized)
+                except OSError:
+                    pass
+
+        # Priority 3: Leave empty if unavailable
+        return normalized
+
+    def get_digest(
+        self,
+        date_str: str | None = None,
+        *,
+        hydrate: bool = True,
+        persist_fallback: bool = True,
+    ) -> dict[str, Any] | None:
         dates = self.list_digest_dates()
         if not dates:
             return None
         target = date_str if (date_str and (self.digests_dir / f"{date_str}.json").exists()) else dates[0]
-        return self._read_json(self.digests_dir / f"{target}.json", None)
+        path = self.digests_dir / f"{target}.json"
+        raw = self._read_json(path, None)
+        if not isinstance(raw, dict):
+            return None
+        if hydrate:
+            return self.hydrate_digest(raw, persist=persist_fallback, path=path)
+        return _normalize_digest(raw, default_date=target)
 
     def save_digest(self, digest: dict[str, Any], mark_seen: bool = True) -> dict[str, Any]:
         date_str = str(
@@ -605,9 +742,9 @@ class Storage:
         digest.setdefault("stats", {})
 
         # Preserve any existing user bookmarks/feedback if overwriting same date
-        existing = self.get_digest(date_str)
+        existing = self._read_json(self.digests_dir / f"{date_str}.json", None)
         existing_meta: dict[str, dict[str, Any]] = {}
-        if existing and existing.get("date") == date_str:
+        if isinstance(existing, dict) and existing.get("date") == date_str:
             for tier_key in ("tier1", "tier2", "tier3"):
                 for p in (existing.get("tiers") or {}).get(tier_key, []):
                     aid = p.get("arxiv_id")
@@ -636,9 +773,9 @@ class Storage:
                 p.setdefault("arxiv_url", f"https://arxiv.org/abs/{aid}" if aid else "")
                 p.setdefault("pdf_url", f"https://arxiv.org/pdf/{aid}" if aid else "")
 
-        digest["stats"].setdefault("tier1_count", len(tiers.get("tier1") or []))
-        digest["stats"].setdefault("tier2_count", len(tiers.get("tier2") or []))
-        digest["stats"].setdefault("tier3_count", len(tiers.get("tier3") or []))
+        normalized = _normalize_digest(digest, default_date=date_str)
+        digest.clear()
+        digest.update(normalized)
 
         self._write_json(self.digests_dir / f"{date_str}.json", digest)
 

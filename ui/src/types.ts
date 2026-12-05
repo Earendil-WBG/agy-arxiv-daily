@@ -55,6 +55,7 @@ export interface DigestData {
   date: string;
   announcement_date?: string;
   generated_at?: string;
+  conversation_id?: string;
   briefing?: string;
   tiers?: {
     tier1?: DigestPaper[];

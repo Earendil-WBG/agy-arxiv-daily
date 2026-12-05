@@ -27,8 +27,16 @@ from arxiv_fetcher import (  # noqa: E402
     fetch_daily_candidates as _fetch_candidates,
     fetch_paper_details as _fetch_details,
 )
-from storage import Storage, get_automation_status, sync_automation_sidecar  # noqa: E402
-from usage_tracker import collect_digest_token_usage  # noqa: E402
+from storage import (  # noqa: E402
+    Storage,
+    _has_token_usage,
+    get_automation_status,
+    sync_automation_sidecar,
+)
+from usage_tracker import (  # noqa: E402
+    collect_digest_token_usage,
+    normalize_conversation_id,
+)
 from zotero_reader import read_zotero_library  # noqa: E402
 
 APP_URI = "ui://arxiv-daily/app.html"
@@ -644,16 +652,29 @@ def save_daily_digest(
     digest_payload = dict(digest)
     stats = dict(digest_payload.get("stats") or {})
     digest_payload["stats"] = stats
-    if "token_usage" not in stats:
-        usage = collect_digest_token_usage(conversation_id=conversation_id)
+
+    cid = normalize_conversation_id(conversation_id) or normalize_conversation_id(
+        digest_payload.get("conversation_id")
+    )
+    if cid:
+        digest_payload["conversation_id"] = cid
+
+    if not _has_token_usage(stats):
+        usage = collect_digest_token_usage(conversation_id=cid)
         if usage is not None:
             stats["token_usage"] = usage
+            if not digest_payload.get("conversation_id"):
+                usage_cid = normalize_conversation_id(usage.get("conversation_id"))
+                if usage_cid:
+                    digest_payload["conversation_id"] = usage_cid
+
     saved = st.save_digest(digest_payload, mark_seen=mark_seen)
     return json.dumps(
         {
             "ok": True,
             "date": saved["date"],
             "announcement_date": saved.get("announcement_date"),
+            "conversation_id": saved.get("conversation_id"),
             "stats": saved.get("stats"),
             "saved_path": str(st.digests_dir / f"{saved['date']}.json"),
         },
