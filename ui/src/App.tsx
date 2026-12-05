@@ -41,6 +41,23 @@ function clampPct(val?: number): number {
   return Math.max(0, Math.min(100, Math.round(val)));
 }
 
+function formatModelLabel(rawModel?: string): string {
+  const s = (rawModel || '').trim();
+  if (!s) return 'unknown';
+  const m = /^(.+)-(low|medium|high|max|minimal)$/i.exec(s);
+  if (m) {
+    return `${m[1]} (${m[2].toLowerCase()})`;
+  }
+  return s;
+}
+
+function formatModelsSummary(usage: TokenUsageStats): string {
+  if (usage.models && usage.models.length > 1) {
+    return usage.models.map((m) => formatModelLabel(m)).join(' + ');
+  }
+  return formatModelLabel(usage.models?.[0] || usage.primary_model);
+}
+
 function formatTokenCount(n?: number): string {
   if (typeof n !== 'number' || Number.isNaN(n) || n <= 0) return '0';
   if (n < 1000) return String(Math.round(n));
@@ -58,20 +75,20 @@ function buildTokenUsageTooltip(usage: TokenUsageStats): string {
   const totalIn = inp + cache;
   const hitRate = totalIn > 0 ? Math.round((cache / totalIn) * 100) : 0;
   const lines = [
-    `模型: ${usage.models && usage.models.length > 0 ? usage.models.join(', ') : usage.primary_model || 'unknown'}`,
-    `输入（未缓存）: ${inp.toLocaleString()} tokens`,
-    `缓存读取: ${cache.toLocaleString()} tokens（命中率 ${hitRate}%）`,
-    `输出: ${out.toLocaleString()} tokens`,
+    `Model: ${formatModelsSummary(usage)}`,
+    `Input (uncached): ${inp.toLocaleString()} tokens`,
+    `Cached: ${cache.toLocaleString()} tokens (hit rate ${hitRate}%)`,
+    `Output: ${out.toLocaleString()} tokens`,
   ];
   if (typeof usage.steps === 'number' && usage.steps > 0) {
-    lines.push(`推理步数: ${usage.steps} 步`);
+    lines.push(`Steps: ${usage.steps}`);
   }
   const byModel = usage.by_model;
   if (byModel && Object.keys(byModel).length > 1) {
-    lines.push('分模型明细:');
+    lines.push('Breakdown:');
     for (const [m, stats] of Object.entries(byModel)) {
       lines.push(
-        `  - ${m}: 输入 ${stats.input_tokens.toLocaleString()} / 缓存 ${stats.cache_read_tokens.toLocaleString()} / 输出 ${stats.output_tokens.toLocaleString()} (${stats.steps} 步)`,
+        `  - ${formatModelLabel(m)}: Input ${stats.input_tokens.toLocaleString()} / Cached ${stats.cache_read_tokens.toLocaleString()} / Output ${stats.output_tokens.toLocaleString()} (${stats.steps} steps)`,
       );
     }
   }
@@ -941,14 +958,12 @@ export function AppView() {
                       className="briefing-footer"
                       title={buildTokenUsageTooltip(digest.stats.token_usage)}
                     >
-                      <span className="token-usage-badge">
-                        {(digest.stats.token_usage.models?.length || 0) > 1
-                          ? digest.stats.token_usage.models?.join(' + ')
-                          : digest.stats.token_usage.primary_model || 'unknown'}
+                      <span className="token-usage-model">
+                        {formatModelsSummary(digest.stats.token_usage)}:
                       </span>
                       <span>
-                        Token: 输入 {formatTokenCount(digest.stats.token_usage.input_tokens)} / 缓存{' '}
-                        {formatTokenCount(digest.stats.token_usage.cache_read_tokens)} / 输出{' '}
+                        Input {formatTokenCount(digest.stats.token_usage.input_tokens)} / Cached{' '}
+                        {formatTokenCount(digest.stats.token_usage.cache_read_tokens)} / Output{' '}
                         {formatTokenCount(digest.stats.token_usage.output_tokens)}
                       </span>
                     </div>

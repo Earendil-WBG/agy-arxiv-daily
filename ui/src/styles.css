@@ -274,7 +274,7 @@ textarea {
   flex-wrap: wrap;
   align-items: center;
   justify-content: flex-end;
-  gap: 8px;
+  gap: 6px;
   margin-top: 10px;
   padding-top: 8px;
   border-top: 1px dashed var(--border-primary);
@@ -283,15 +283,9 @@ textarea {
   font-variant-numeric: tabular-nums;
 }
 
-.token-usage-badge {
-  display: inline-flex;
-  align-items: center;
-  padding: 1px 7px;
-  border-radius: 999px;
-  background: var(--bg-tertiary);
+.token-usage-model {
+  font-weight: 600;
   color: var(--text-secondary);
-  font-size: 11px;
-  font-weight: 500;
 }
 
 /* Filter bar */
