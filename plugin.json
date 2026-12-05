@@ -1,0 +1,12 @@
+{
+  "name": "arxiv-daily",
+  "displayName": "arXiv Daily",
+  "version": "0.1.0",
+  "description": "Personalized daily arXiv digest reader and Antigravity MCP App combining Zotero (1a), past publications (1b), and current research (1c) with cross-field landmark discovery and paper Q&A.",
+  "logo": "assets/logo.svg",
+  "suggestedPrompts": [
+    "打开 arXiv Daily 阅读器查看最新日报和研究画像",
+    "立即检查 arXiv 更新并生成今日个性化摘要",
+    "把我的既往发表论文录入到 1b 研究画像中"
+  ]
+}

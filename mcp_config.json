@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "reader": {
+      "command": "bash",
+      "args": [
+        "${PLUGIN_ROOT}/bin/arxiv-daily-server",
+        "--data-dir",
+        "${PLUGIN_DATA}"
+      ]
+    }
+  }
+}
