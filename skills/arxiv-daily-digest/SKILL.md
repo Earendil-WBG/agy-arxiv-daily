@@ -62,7 +62,7 @@ Follow these exact steps:
    - Include `"seen_candidate_ids": <candidates.all_seen_candidate_ids>` in the top-level digest object so subsequent runs skip already-evaluated papers.
 
 4. **Persist & Present**:
-   - Call `save_daily_digest(digest=..., mark_seen=True)`.
+   - Call `save_daily_digest(digest=..., mark_seen=True, conversation_id="<your Conversation ID>")` (pass `conversation_id` when available so Antigravity token usage is recorded alongside the digest).
    - Call `open_arxiv_daily(date=<digest.date>)` to render the interactive reader UI.
    - Provide a concise chat summary (briefing + paper count per tier) so the user can skim right in the conversation or open the full **arXiv Daily** panel.
 

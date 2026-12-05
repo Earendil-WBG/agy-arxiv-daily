@@ -30,6 +30,27 @@ export interface DigestPaper {
   tier?: string;
 }
 
+export interface ModelTokenUsage {
+  steps: number;
+  input_tokens: number;
+  cache_read_tokens: number;
+  output_tokens: number;
+}
+
+export interface TokenUsageStats {
+  source?: string;
+  conversation_id?: string;
+  primary_model?: string;
+  models?: string[];
+  steps?: number;
+  input_tokens: number;
+  cache_read_tokens: number;
+  output_tokens: number;
+  total_tokens?: number;
+  input_includes_cache?: boolean;
+  by_model?: Record<string, ModelTokenUsage>;
+}
+
 export interface DigestData {
   date: string;
   announcement_date?: string;
@@ -45,6 +66,7 @@ export interface DigestData {
     tier2_count?: number;
     tier3_count?: number;
     scanned_total?: number;
+    token_usage?: TokenUsageStats;
   };
 }
 

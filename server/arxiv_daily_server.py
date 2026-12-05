@@ -28,6 +28,7 @@ from arxiv_fetcher import (  # noqa: E402
     fetch_paper_details as _fetch_details,
 )
 from storage import Storage, get_automation_status, sync_automation_sidecar  # noqa: E402
+from usage_tracker import collect_digest_token_usage  # noqa: E402
 from zotero_reader import read_zotero_library  # noqa: E402
 
 APP_URI = "ui://arxiv-daily/app.html"
@@ -637,9 +638,17 @@ def fetch_daily_candidates(
 def save_daily_digest(
     digest: dict[str, Any],
     mark_seen: bool = True,
+    conversation_id: str | None = None,
 ) -> str:
     st = get_storage()
-    saved = st.save_digest(digest, mark_seen=mark_seen)
+    digest_payload = dict(digest)
+    stats = dict(digest_payload.get("stats") or {})
+    digest_payload["stats"] = stats
+    if "token_usage" not in stats:
+        usage = collect_digest_token_usage(conversation_id=conversation_id)
+        if usage is not None:
+            stats["token_usage"] = usage
+    saved = st.save_digest(digest_payload, mark_seen=mark_seen)
     return json.dumps(
         {
             "ok": True,

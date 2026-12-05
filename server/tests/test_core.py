@@ -27,6 +27,7 @@ from storage import (  # noqa: E402
     get_automation_status,
     sync_automation_sidecar,
 )
+from usage_tracker import collect_digest_token_usage  # noqa: E402
 from zotero_reader import read_zotero_library  # noqa: E402
 
 
@@ -434,6 +435,171 @@ class TestArxivParsers(unittest.TestCase):
         res = _fetch_tier3_candidates(mock_client, max_items=10, sources=[])
         self.assertEqual(res, [])
         mock_client.get.assert_not_called()
+
+
+class TestUsageTracker(unittest.TestCase):
+    @staticmethod
+    def _write_transcript(brain_dir: Path, cid: str, lines: list[dict[str, object]]) -> Path:
+        log_path = brain_dir / cid / ".system_generated" / "logs" / "transcript.jsonl"
+        log_path.parent.mkdir(parents=True, exist_ok=True)
+        log_path.write_text(
+            "\n".join(json.dumps(item) for item in lines) + "\n",
+            encoding="utf-8",
+        )
+        return log_path
+
+    def test_token_usage_single_and_multi_turn_scoping(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            brain = Path(tmp)
+            cid = "conv-12345678"
+            self._write_transcript(
+                brain,
+                cid,
+                [
+                    # Earlier unrelated turn in the same conversation (should be excluded)
+                    {"step_index": 0, "type": "USER_INPUT", "content": "hello"},
+                    {
+                        "step_index": 1,
+                        "type": "PLANNER_RESPONSE",
+                        "model": "gemini-4-neon-high",
+                        "input_tokens": 5000,
+                        "cache_read_tokens": 0,
+                        "output_tokens": 300,
+                    },
+                    # Digest generation turn
+                    {"step_index": 2, "type": "USER_INPUT", "content": "run digest"},
+                    {
+                        "step_index": 3,
+                        "type": "PLANNER_RESPONSE",
+                        "model": "gemini-4-neon-high",
+                        "input_tokens": 12000,
+                        "cache_read_tokens": 0,
+                        "output_tokens": 200,
+                        "tool_calls": [{"name": "fetch_daily_candidates", "args": "{}"}],
+                    },
+                    {
+                        "step_index": 4,
+                        "type": "PLANNER_RESPONSE",
+                        "model": "gemini-4-neon-high",
+                        "input_tokens": 3500,
+                        "cache_read_tokens": 12200,
+                        "output_tokens": 1500,
+                        "tool_calls": [{"name": "save_daily_digest", "args": "{}"}],
+                    },
+                ],
+            )
+            usage = collect_digest_token_usage(conversation_id=cid, brain_dir=brain)
+            assert usage is not None
+            self.assertEqual(usage["conversation_id"], cid)
+            self.assertEqual(usage["primary_model"], "gemini-4-neon-high")
+            self.assertEqual(usage["steps"], 2)
+            # input_tokens is uncached input only (not subtracted by cache_read_tokens)
+            self.assertEqual(usage["input_tokens"], 15500)
+            self.assertEqual(usage["cache_read_tokens"], 12200)
+            self.assertEqual(usage["output_tokens"], 1700)
+            self.assertEqual(usage["total_tokens"], 29400)
+            self.assertFalse(usage["input_includes_cache"])
+
+    def test_token_usage_multi_model_and_auto_discovery(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            brain = Path(tmp)
+            # Reject path-traversal conversation_id safely
+            self.assertIsNone(collect_digest_token_usage(conversation_id="../etc", brain_dir=brain))
+
+            # Unrelated recent transcript (no digest tools)
+            self._write_transcript(
+                brain,
+                "unrelated-99999999",
+                [
+                    {"step_index": 0, "type": "USER_INPUT", "content": "fix bug"},
+                    {
+                        "step_index": 1,
+                        "type": "PLANNER_RESPONSE",
+                        "model": "gemini-4-flash",
+                        "input_tokens": 1000,
+                        "cache_read_tokens": 0,
+                        "output_tokens": 100,
+                        "tool_calls": [{"name": "run_command", "args": "{}"}],
+                    },
+                ],
+            )
+
+            # Digest transcript using call_mcp_tool and multiple models
+            digest_cid = "digest-87654321"
+            self._write_transcript(
+                brain,
+                digest_cid,
+                [
+                    {"step_index": 0, "type": "USER_INPUT", "content": "Mode 1"},
+                    {
+                        "step_index": 1,
+                        "type": "PLANNER_RESPONSE",
+                        "model": "gemini-4-flash",
+                        "input_tokens": 8000,
+                        "cache_read_tokens": 0,
+                        "output_tokens": 400,
+                        "tool_calls": [
+                            {
+                                "name": "call_mcp_tool",
+                                "args": '{"ToolName":"fetch_daily_candidates"}',
+                            }
+                        ],
+                    },
+                    {
+                        "step_index": 2,
+                        "type": "PLANNER_RESPONSE",
+                        "model": "gemini-4-neon-high",
+                        "input_tokens": 14000,
+                        "cache_read_tokens": 8400,
+                        "output_tokens": 2200,
+                        "tool_calls": [
+                            {
+                                "name": "call_mcp_tool",
+                                "args": '{"ToolName":"save_daily_digest"}',
+                            }
+                        ],
+                    },
+                ],
+            )
+
+            usage = collect_digest_token_usage(brain_dir=brain, max_age_seconds=300)
+            assert usage is not None
+            self.assertEqual(usage["conversation_id"], digest_cid)
+            self.assertEqual(usage["primary_model"], "gemini-4-neon-high")
+            self.assertEqual(usage["models"], ["gemini-4-flash", "gemini-4-neon-high"])
+            self.assertEqual(usage["input_tokens"], 22000)
+            self.assertEqual(usage["cache_read_tokens"], 8400)
+            self.assertEqual(usage["output_tokens"], 2600)
+            self.assertEqual(usage["by_model"]["gemini-4-flash"]["steps"], 1)
+            self.assertEqual(usage["by_model"]["gemini-4-neon-high"]["steps"], 1)
+
+    def test_save_digest_preserves_token_usage(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            st = Storage(tmp)
+            token_usage = {
+                "source": "antigravity_transcript",
+                "conversation_id": "conv-12345678",
+                "primary_model": "gemini-4-flash",
+                "models": ["gemini-4-flash"],
+                "steps": 3,
+                "input_tokens": 21000,
+                "cache_read_tokens": 42000,
+                "output_tokens": 3100,
+                "total_tokens": 66100,
+                "input_includes_cache": False,
+            }
+            st.save_digest(
+                {
+                    "date": "2026-12-04",
+                    "briefing": "Summary",
+                    "tiers": {"tier1": [], "tier2": [], "tier3": []},
+                    "stats": {"token_usage": token_usage},
+                },
+                mark_seen=False,
+            )
+            reloaded = st.get_digest("2026-12-04")
+            assert reloaded is not None
+            self.assertEqual(reloaded["stats"]["token_usage"], token_usage)
 
 
 if __name__ == "__main__":

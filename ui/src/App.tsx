@@ -18,6 +18,7 @@ import type {
   PublicationItem,
   TabKey,
   TierFilter,
+  TokenUsageStats,
   ZoteroPreview,
 } from './types';
 
@@ -38,6 +39,43 @@ function renderStars(stars?: number, score?: number): string {
 function clampPct(val?: number): number {
   if (typeof val !== 'number' || Number.isNaN(val)) return 0;
   return Math.max(0, Math.min(100, Math.round(val)));
+}
+
+function formatTokenCount(n?: number): string {
+  if (typeof n !== 'number' || Number.isNaN(n) || n <= 0) return '0';
+  if (n < 1000) return String(Math.round(n));
+  if (n < 1_000_000) {
+    const val = n >= 100_000 ? (n / 1000).toFixed(0) : (n / 1000).toFixed(1).replace(/\.0$/, '');
+    return `${val}k`;
+  }
+  return `${(n / 1_000_000).toFixed(2).replace(/\.00$/, '')}M`;
+}
+
+function buildTokenUsageTooltip(usage: TokenUsageStats): string {
+  const inp = usage.input_tokens || 0;
+  const cache = usage.cache_read_tokens || 0;
+  const out = usage.output_tokens || 0;
+  const totalIn = inp + cache;
+  const hitRate = totalIn > 0 ? Math.round((cache / totalIn) * 100) : 0;
+  const lines = [
+    `模型: ${usage.models && usage.models.length > 0 ? usage.models.join(', ') : usage.primary_model || 'unknown'}`,
+    `输入（未缓存）: ${inp.toLocaleString()} tokens`,
+    `缓存读取: ${cache.toLocaleString()} tokens（命中率 ${hitRate}%）`,
+    `输出: ${out.toLocaleString()} tokens`,
+  ];
+  if (typeof usage.steps === 'number' && usage.steps > 0) {
+    lines.push(`推理步数: ${usage.steps} 步`);
+  }
+  const byModel = usage.by_model;
+  if (byModel && Object.keys(byModel).length > 1) {
+    lines.push('分模型明细:');
+    for (const [m, stats] of Object.entries(byModel)) {
+      lines.push(
+        `  - ${m}: 输入 ${stats.input_tokens.toLocaleString()} / 缓存 ${stats.cache_read_tokens.toLocaleString()} / 输出 ${stats.output_tokens.toLocaleString()} (${stats.steps} 步)`,
+      );
+    }
+  }
+  return lines.join('\n');
 }
 
 function buildAskPrompt(
@@ -898,6 +936,23 @@ export function AppView() {
                     </span>
                   </div>
                   <div className="briefing-body">{digest.briefing}</div>
+                  {digest.stats?.token_usage && (
+                    <div
+                      className="briefing-footer"
+                      title={buildTokenUsageTooltip(digest.stats.token_usage)}
+                    >
+                      <span className="token-usage-badge">
+                        {(digest.stats.token_usage.models?.length || 0) > 1
+                          ? digest.stats.token_usage.models?.join(' + ')
+                          : digest.stats.token_usage.primary_model || 'unknown'}
+                      </span>
+                      <span>
+                        Token: 输入 {formatTokenCount(digest.stats.token_usage.input_tokens)} / 缓存{' '}
+                        {formatTokenCount(digest.stats.token_usage.cache_read_tokens)} / 输出{' '}
+                        {formatTokenCount(digest.stats.token_usage.output_tokens)}
+                      </span>
+                    </div>
+                  )}
                 </section>
               )}
 
