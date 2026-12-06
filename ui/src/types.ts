@@ -169,6 +169,37 @@ export interface ProfileStateInfo {
   seen_count?: number;
 }
 
+export interface UpdateStatus {
+  ok: boolean;
+  current_version: string;
+  latest_version?: string | null;
+  latest_tag?: string | null;
+  update_available: boolean;
+  install_mode: 'release' | 'git' | string;
+  can_self_update: boolean;
+  plugin_root?: string;
+  manual_update_cmd?: string;
+  release_url?: string | null;
+  release_notes?: string | null;
+  published_at?: string | null;
+  checked_at?: string | null;
+  from_cache?: boolean;
+  message?: string | null;
+  error?: string | null;
+}
+
+export interface ApplyUpdateResult {
+  ok: boolean;
+  previous_version?: string;
+  new_version?: string;
+  backend_changed?: boolean;
+  deps_changed?: boolean;
+  restart_required?: boolean;
+  message?: string;
+  error?: string;
+  update_status?: UpdateStatus;
+}
+
 export interface ProfilePayload {
   config: ProfileConfig;
   publications: PublicationItem[];
@@ -177,6 +208,7 @@ export interface ProfilePayload {
   zotero_preview?: ZoteroPreview;
   automation_status?: AutomationStatus;
   data_dir?: string;
+  update_status?: UpdateStatus;
 }
 
 export interface ArxivScheduleMeta {
@@ -207,6 +239,7 @@ export interface InitialPayload {
   server_capabilities?: {
     can_create_conversation?: boolean;
   };
+  update_status?: UpdateStatus;
 }
 
 export type TabKey = 'digest' | 'bookmarks' | 'profile' | 'settings';

@@ -38,6 +38,11 @@ from usage_tracker import (  # noqa: E402
     collect_digest_token_usage,
     normalize_conversation_id,
 )
+from updater import (  # noqa: E402
+    apply_plugin_update,
+    check_for_updates,
+    get_cached_update_status,
+)
 from zotero_reader import read_zotero_library  # noqa: E402
 
 APP_URI = "ui://arxiv-daily/app.html"
@@ -101,6 +106,10 @@ def _public_config(config: dict[str, Any]) -> dict[str, Any]:
     if isinstance(zotero, dict) and zotero.get("api_key"):
         zotero["api_key"] = ""
     return clean
+
+
+def _update_cache_path(st: Storage) -> Path:
+    return st.root / "update_cache.json"
 
 
 def _can_create_conversation() -> bool:
@@ -261,6 +270,7 @@ def open_arxiv_daily(date: str | None = None) -> types.CallToolResult:
         "server_capabilities": {
             "can_create_conversation": _can_create_conversation(),
         },
+        "update_status": get_cached_update_status(PLUGIN_ROOT, _update_cache_path(st)),
         "profile_summary": {
             "weights": config.get("weights"),
             "zotero_mode": (config.get("zotero") or {}).get("mode"),
@@ -356,6 +366,7 @@ def app_get_profile() -> types.CallToolResult:
             "server_capabilities": {
                 "can_create_conversation": _can_create_conversation(),
             },
+            "update_status": get_cached_update_status(PLUGIN_ROOT, _update_cache_path(st)),
         },
     )
 
@@ -532,6 +543,39 @@ def app_copy_to_clipboard(text: str) -> types.CallToolResult:
     res = _copy_to_host_clipboard(text)
     return _ok_result(
         "Copied to clipboard" if res.get("ok") else f"Copy failed: {res.get('error')}",
+        res,
+    )
+
+
+@mcp.tool(
+    name="app_check_update",
+    title="Check Plugin Updates",
+    description="App-only tool to check GitHub Releases for a newer plugin version (12-hour cached unless force=true).",
+    meta=APP_ONLY_META,
+)
+def app_check_update(force: bool = False) -> types.CallToolResult:
+    st = get_storage()
+    status = check_for_updates(PLUGIN_ROOT, _update_cache_path(st), force=force)
+    if status.get("update_available"):
+        summary = f"Update available: v{status.get('latest_version')} (current v{status.get('current_version')})"
+    elif status.get("ok"):
+        summary = f"Up to date: v{status.get('current_version')}"
+    else:
+        summary = f"Update check failed: {status.get('error')}"
+    return _ok_result(summary, {"update_status": status})
+
+
+@mcp.tool(
+    name="app_apply_update",
+    title="Apply Prebuilt Plugin Update",
+    description="App-only tool to download, SHA-256 verify, and apply the latest prebuilt GitHub Release update.",
+    meta=APP_ONLY_META,
+)
+def app_apply_update() -> types.CallToolResult:
+    st = get_storage()
+    res = apply_plugin_update(PLUGIN_ROOT, _update_cache_path(st))
+    return _ok_result(
+        res.get("message") or res.get("error") or "Update finished",
         res,
     )
 

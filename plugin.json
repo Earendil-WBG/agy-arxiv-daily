@@ -1,7 +1,7 @@
 {
   "name": "arxiv-daily",
   "displayName": "arXiv Daily",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Personalized daily arXiv digest reader and Antigravity MCP App combining Zotero library, past publications, and current research with cross-field landmark discovery and paper Q&A.",
   "logo": "assets/logo.svg",
   "suggestedPrompts": [

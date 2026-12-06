@@ -20,7 +20,7 @@ A personalized daily arXiv digest system built as a native **Antigravity Plugin 
   - **Tier 3 (Cross-Field Landmark)**: High-signal papers outside your field (via HuggingFace Daily Papers & alphaXiv trending feeds) filtered by a strict "Attention Is All You Need" standard.
 - **Native Antigravity MCP App UI (4 Tabs: Digest / Bookmarks / Profile / Settings)**
   - Opens in both the **left sidebar** (full-page reader & historical archive) and the **conversation right side pane** (side-by-side reader with one-click **"Ask in Current Chat"** / **"Ask in New Chat"**).
-  - Dedicated **Settings (设置)** tab for discipline presets, arXiv categories, paper counts & Q&A prompts, Zotero connection, scheduled automation time/timezone, state cache reset, and sanitized JSON config import/export.
+  - Dedicated **Settings (设置)** tab for discipline presets, arXiv categories, paper counts & Q&A prompts, Zotero connection, scheduled automation time/timezone, state cache reset, sanitized JSON config import/export, and **built-in update checks & one-click upgrades** (checks silently every 12 hours, verifies SHA-256 for prebuilt installs, and protects Git checkouts).
   - Expandable per-paper attribution bars (Zotero Library / Past Publications / Current Research), bookmarks, relevance feedback, and reliable OS clipboard copy fallback (including WSL → Windows UTF-8 clipboard).
 - **Smart Daily Update Gate**
   - Scheduled runs check arXiv RSS first and exit cleanly on weekends, holidays, or already-processed announcement batches.

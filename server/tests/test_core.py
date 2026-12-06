@@ -2,16 +2,21 @@
 
 from __future__ import annotations
 
+import hashlib
+import io
 import json
 import os
 import sqlite3
 import sys
+import tarfile
 import tempfile
 import unittest
 from datetime import date, datetime, timezone
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 from zoneinfo import ZoneInfo
+
+import httpx
 
 SERVER_DIR = Path(__file__).resolve().parent.parent
 if str(SERVER_DIR) not in sys.path:
@@ -37,6 +42,13 @@ from storage import (  # noqa: E402
     build_cron_spec,
     get_automation_status,
     sync_automation_sidecar,
+)
+from updater import (  # noqa: E402
+    apply_plugin_update,
+    check_for_updates,
+    get_cached_update_status,
+    is_newer_version,
+    parse_semver,
 )
 from usage_tracker import collect_digest_token_usage  # noqa: E402
 from zotero_reader import read_zotero_library  # noqa: E402
@@ -1202,6 +1214,235 @@ class TestArxivTimeAndHistoricalFetch(unittest.TestCase):
             self.assertTrue(forced["ok"])
             self.assertTrue(forced["has_updates"])
             self.assertTrue(forced["already_archived"])
+
+
+class TestUpdater(unittest.TestCase):
+    @staticmethod
+    def _build_tar_gz(files: dict[str, bytes]) -> bytes:
+        buf = io.BytesIO()
+        with tarfile.open(fileobj=buf, mode="w:gz") as tf:
+            for rel, content in files.items():
+                info = tarfile.TarInfo(name=rel)
+                info.size = len(content)
+                info.mode = 0o755 if rel.endswith((".sh", "arxiv-daily-server")) else 0o644
+                tf.addfile(info, io.BytesIO(content))
+        return buf.getvalue()
+
+    @staticmethod
+    def _seed_plugin_dir(root: Path, version: str = "0.1.0", *, with_git: bool = False) -> None:
+        (root / "bin").mkdir(parents=True, exist_ok=True)
+        (root / "scripts").mkdir(parents=True, exist_ok=True)
+        (root / "server" / ".venv" / "bin").mkdir(parents=True, exist_ok=True)
+        (root / "ui" / "dist").mkdir(parents=True, exist_ok=True)
+        (root / "assets").mkdir(parents=True, exist_ok=True)
+        (root / "skills").mkdir(parents=True, exist_ok=True)
+        (root / "examples").mkdir(parents=True, exist_ok=True)
+
+        (root / "plugin.json").write_text(
+            json.dumps({"name": "arxiv-daily", "version": version}),
+            encoding="utf-8",
+        )
+        (root / "mcp_config.json").write_text("{}", encoding="utf-8")
+        (root / "LICENSE").write_text("MIT", encoding="utf-8")
+        (root / "README.md").write_text("old readme", encoding="utf-8")
+        (root / "README-en.md").write_text("old readme en", encoding="utf-8")
+        (root / "bin" / "arxiv-daily-server").write_text("#!/usr/bin/env bash\n", encoding="utf-8")
+        (root / "scripts" / "build.sh").write_text("#!/usr/bin/env bash\n", encoding="utf-8")
+        (root / "scripts" / "install.sh").write_text("#!/usr/bin/env bash\n", encoding="utf-8")
+        (root / "server" / "arxiv_daily_server.py").write_text("VER = '0.1.0'\n", encoding="utf-8")
+        (root / "server" / "legacy_helper.py").write_text("OLD = True\n", encoding="utf-8")
+        (root / "server" / "pyproject.toml").write_text("[project]\nversion='0.1.0'\n", encoding="utf-8")
+        (root / "server" / "uv.lock").write_text("lock-v1\n", encoding="utf-8")
+        (root / "server" / ".venv" / "bin" / "python").write_text("keep-venv", encoding="utf-8")
+        (root / "ui" / "dist" / "index.html").write_text("<html>v0.1.0</html>", encoding="utf-8")
+        if with_git:
+            (root / ".git").mkdir(exist_ok=True)
+
+    def test_semver_comparison(self) -> None:
+        self.assertGreater(parse_semver("v0.2.0"), parse_semver("0.1.9"))
+        self.assertGreater(parse_semver("0.1.1"), parse_semver("0.1.1-beta.1"))
+        self.assertTrue(is_newer_version("v0.1.1", "0.1.0"))
+        self.assertFalse(is_newer_version("v0.1.0", "0.1.0"))
+        self.assertFalse(is_newer_version(None, "0.1.0"))
+
+    def test_check_for_updates_respects_12h_cache_and_force(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "plugin"
+            cache = Path(tmp) / "data" / "update_cache.json"
+            self._seed_plugin_dir(root, version="0.1.0")
+
+            calls = 0
+
+            def handler(request: httpx.Request) -> httpx.Response:
+                nonlocal calls
+                calls += 1
+                if str(request.url).endswith("/releases/latest"):
+                    return httpx.Response(
+                        200,
+                        json={
+                            "tag_name": "v0.2.0",
+                            "html_url": "https://github.com/Earendil-WBG/agy-arxiv-daily/releases/tag/v0.2.0",
+                            "body": "New features!",
+                            "published_at": "2026-12-06T00:00:00Z",
+                            "assets": [
+                                {
+                                    "name": "arxiv-daily-v0.2.0.tar.gz",
+                                    "browser_download_url": "https://github.com/Earendil-WBG/agy-arxiv-daily/releases/download/v0.2.0/arxiv-daily-v0.2.0.tar.gz",
+                                }
+                            ],
+                        },
+                    )
+                return httpx.Response(404)
+
+            with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+                s1 = check_for_updates(root, cache, force=False, now_ts=1000.0, http_client=client)
+                self.assertTrue(s1["ok"])
+                self.assertFalse(s1["from_cache"])
+                self.assertTrue(s1["update_available"])
+                self.assertEqual(s1["latest_version"], "0.2.0")
+                self.assertEqual(calls, 1)
+
+                # Within 12h TTL: hits cache without HTTP request
+                s2 = check_for_updates(root, cache, force=False, now_ts=1000.0 + 3600.0, http_client=client)
+                self.assertTrue(s2["from_cache"])
+                self.assertTrue(s2["update_available"])
+                self.assertEqual(calls, 1)
+
+                # Local version upgraded to 0.2.0 -> cached status recomputes update_available=False
+                (root / "plugin.json").write_text(json.dumps({"version": "0.2.0"}), encoding="utf-8")
+                cached_view = get_cached_update_status(root, cache)
+                self.assertFalse(cached_view["update_available"])
+
+                # force=True bypasses TTL
+                s3 = check_for_updates(root, cache, force=True, now_ts=1000.0 + 3600.0, http_client=client)
+                self.assertFalse(s3["from_cache"])
+                self.assertEqual(calls, 2)
+
+    def test_apply_update_ui_only_vs_backend_and_safety_guards(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            # 1. Git installation refuses self-update
+            git_root = Path(tmp) / "git_plugin"
+            self._seed_plugin_dir(git_root, version="0.1.0", with_git=True)
+            git_res = apply_plugin_update(git_root, Path(tmp) / "git_cache.json")
+            self.assertFalse(git_res["ok"])
+            self.assertIn("Git", git_res["error"])
+
+            # 2. UI-only update preserves server/.venv and reports restart_required=False
+            rel_root = Path(tmp) / "rel_plugin"
+            cache = Path(tmp) / "rel_data" / "update_cache.json"
+            self._seed_plugin_dir(rel_root, version="0.1.0")
+
+            tar_ui_only = self._build_tar_gz(
+                {
+                    "arxiv-daily/plugin.json": json.dumps({"name": "arxiv-daily", "version": "0.1.1"}).encode("utf-8"),
+                    "arxiv-daily/mcp_config.json": b"{}",
+                    "arxiv-daily/LICENSE": b"MIT",
+                    "arxiv-daily/README.md": b"new readme",
+                    "arxiv-daily/README-en.md": b"new readme en",
+                    "arxiv-daily/bin/arxiv-daily-server": b"#!/usr/bin/env bash\n",
+                    "arxiv-daily/scripts/build.sh": b"#!/usr/bin/env bash\n",
+                    "arxiv-daily/scripts/install.sh": b"#!/usr/bin/env bash\n",
+                    "arxiv-daily/server/arxiv_daily_server.py": b"VER = '0.1.0'\n",
+                    "arxiv-daily/server/legacy_helper.py": b"OLD = True\n",
+                    "arxiv-daily/server/pyproject.toml": b"[project]\nversion='0.1.0'\n",
+                    "arxiv-daily/server/uv.lock": b"lock-v1\n",
+                    "arxiv-daily/ui/dist/index.html": b"<html>v0.1.1</html>",
+                }
+            )
+            sha_ui_only = hashlib.sha256(tar_ui_only).hexdigest()
+
+            def make_transport(
+                tag: str,
+                tar_bytes: bytes,
+                checksums_text: str,
+            ) -> httpx.MockTransport:
+                tar_name = f"arxiv-daily-{tag}.tar.gz"
+                tar_url = f"https://github.com/Earendil-WBG/agy-arxiv-daily/releases/download/{tag}/{tar_name}"
+                cs_url = f"https://github.com/Earendil-WBG/agy-arxiv-daily/releases/download/{tag}/SHA256SUMS.txt"
+
+                def _h(request: httpx.Request) -> httpx.Response:
+                    u = str(request.url)
+                    if u.endswith("/releases/latest"):
+                        return httpx.Response(
+                            200,
+                            json={
+                                "tag_name": tag,
+                                "html_url": f"https://github.com/Earendil-WBG/agy-arxiv-daily/releases/tag/{tag}",
+                                "body": f"Release {tag}",
+                                "published_at": "2026-12-06T00:00:00Z",
+                                "assets": [
+                                    {"name": tar_name, "browser_download_url": tar_url},
+                                    {"name": "SHA256SUMS.txt", "browser_download_url": cs_url},
+                                ],
+                            },
+                        )
+                    if u == tar_url:
+                        return httpx.Response(200, content=tar_bytes)
+                    if u == cs_url:
+                        return httpx.Response(200, text=checksums_text)
+                    return httpx.Response(404)
+
+                return httpx.MockTransport(_h)
+
+            with httpx.Client(
+                transport=make_transport("v0.1.1", tar_ui_only, f"{sha_ui_only}  arxiv-daily-v0.1.1.tar.gz\n")
+            ) as client:
+                res_ui = apply_plugin_update(rel_root, cache, http_client=client, run_uv_sync=False)
+            self.assertTrue(res_ui["ok"], res_ui)
+            self.assertFalse(res_ui["backend_changed"])
+            self.assertFalse(res_ui["restart_required"])
+            self.assertEqual(res_ui["new_version"], "0.1.1")
+            self.assertEqual((rel_root / "ui" / "dist" / "index.html").read_text(encoding="utf-8"), "<html>v0.1.1</html>")
+            self.assertEqual((rel_root / "server" / ".venv" / "bin" / "python").read_text(encoding="utf-8"), "keep-venv")
+            self.assertFalse(res_ui["update_status"]["update_available"])
+
+            # 3. SHA-256 mismatch aborts without modifying files
+            with httpx.Client(
+                transport=make_transport("v0.1.2", tar_ui_only, f"{'0' * 64}  arxiv-daily-v0.1.2.tar.gz\n")
+            ) as client:
+                bad_sha = apply_plugin_update(rel_root, cache, http_client=client, run_uv_sync=False)
+            self.assertFalse(bad_sha["ok"])
+            self.assertIn("SHA-256", bad_sha["error"])
+            self.assertEqual((rel_root / "ui" / "dist" / "index.html").read_text(encoding="utf-8"), "<html>v0.1.1</html>")
+
+            # 4. Path traversal archive is rejected
+            bad_tar = self._build_tar_gz({"../evil.txt": b"pwn"})
+            bad_tar_sha = hashlib.sha256(bad_tar).hexdigest()
+            with httpx.Client(
+                transport=make_transport("v0.1.2", bad_tar, f"{bad_tar_sha}  arxiv-daily-v0.1.2.tar.gz\n")
+            ) as client:
+                bad_path = apply_plugin_update(rel_root, cache, http_client=client, run_uv_sync=False)
+            self.assertFalse(bad_path["ok"])
+            self.assertIn("解压", bad_path["error"])
+
+            # 5. Backend code update sets restart_required=True and prunes stale server/*.py
+            tar_backend = self._build_tar_gz(
+                {
+                    "arxiv-daily/plugin.json": json.dumps({"name": "arxiv-daily", "version": "0.2.0"}).encode("utf-8"),
+                    "arxiv-daily/mcp_config.json": b"{}",
+                    "arxiv-daily/LICENSE": b"MIT",
+                    "arxiv-daily/README.md": b"v0.2.0 readme",
+                    "arxiv-daily/README-en.md": b"v0.2.0 readme en",
+                    "arxiv-daily/bin/arxiv-daily-server": b"#!/usr/bin/env bash\n",
+                    "arxiv-daily/scripts/build.sh": b"#!/usr/bin/env bash\n",
+                    "arxiv-daily/scripts/install.sh": b"#!/usr/bin/env bash\n",
+                    "arxiv-daily/server/arxiv_daily_server.py": b"VER = '0.2.0'\n",
+                    "arxiv-daily/server/pyproject.toml": b"[project]\nversion='0.2.0'\n",
+                    "arxiv-daily/server/uv.lock": b"lock-v2\n",
+                    "arxiv-daily/ui/dist/index.html": b"<html>v0.2.0</html>",
+                }
+            )
+            sha_backend = hashlib.sha256(tar_backend).hexdigest()
+            with httpx.Client(
+                transport=make_transport("v0.2.0", tar_backend, f"{sha_backend}  arxiv-daily-v0.2.0.tar.gz\n")
+            ) as client:
+                res_be = apply_plugin_update(rel_root, cache, http_client=client, run_uv_sync=False)
+            self.assertTrue(res_be["ok"], res_be)
+            self.assertTrue(res_be["backend_changed"])
+            self.assertTrue(res_be["deps_changed"])
+            self.assertTrue(res_be["restart_required"])
+            self.assertFalse((rel_root / "server" / "legacy_helper.py").exists())
+            self.assertEqual((rel_root / "server" / "arxiv_daily_server.py").read_text(encoding="utf-8"), "VER = '0.2.0'\n")
 
 
 if __name__ == "__main__":

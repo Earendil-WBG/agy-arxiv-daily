@@ -15,6 +15,7 @@ import {
 } from './arxivDate';
 import { DISCIPLINE_PRESETS, formatCategoriesLabel } from './presets';
 import type {
+  ApplyUpdateResult,
   ArxivScheduleInfo,
   AutomationStatus,
   DigestData,
@@ -27,6 +28,7 @@ import type {
   TabKey,
   TierFilter,
   TokenUsageStats,
+  UpdateStatus,
   ZoteroPreview,
 } from './types';
 
@@ -152,6 +154,13 @@ export function AppView() {
   const [loadingProfile, setLoadingProfile] = useState(false);
   const [savingProfile, setSavingProfile] = useState(false);
 
+  // Plugin update state
+  const [updateStatus, setUpdateStatus] = useState<UpdateStatus | null>(null);
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [applyingUpdate, setApplyingUpdate] = useState(false);
+  const [updateResult, setUpdateResult] = useState<ApplyUpdateResult | null>(null);
+  const silentUpdateCheckedRef = useRef(false);
+
   // Toast notification
   const [toast, setToast] = useState<string | null>(null);
   const toastTimerRef = useRef<number | null>(null);
@@ -177,6 +186,9 @@ export function AppView() {
     if (payload.server_capabilities?.can_create_conversation !== undefined) {
       setServerCanCreateChat(Boolean(payload.server_capabilities.can_create_conversation));
     }
+    if (payload.update_status) {
+      setUpdateStatus(payload.update_status);
+    }
   }, []);
 
   const callTool = useCallback(
@@ -196,7 +208,7 @@ export function AppView() {
 
   // Initialize MCP App SDK
   useEffect(() => {
-    const app = new App({ name: 'arXiv Daily', version: '0.1.0' }, {});
+    const app = new App({ name: 'arXiv Daily', version: '0.1.1' }, {});
     appRef.current = app;
 
     app.ontoolinput = () => {
@@ -265,6 +277,7 @@ export function AppView() {
     if (data) {
       setProfile(data);
       if (data.config) setInitialConfig(data.config);
+      if (data.update_status) setUpdateStatus(data.update_status);
     }
   }, [callTool]);
 
@@ -273,6 +286,63 @@ export function AppView() {
       void loadProfile();
     }
   }, [connected, activeTab, profile, loadProfile]);
+
+  useEffect(() => {
+    if (!connected || silentUpdateCheckedRef.current) return;
+    const app = appRef.current;
+    if (!app) return;
+    silentUpdateCheckedRef.current = true;
+    (async () => {
+      try {
+        const res = await app.callServerTool({
+          name: 'app_check_update',
+          arguments: { force: false },
+        });
+        const sc = res.structuredContent as { update_status?: UpdateStatus } | undefined;
+        if (sc?.update_status) {
+          setUpdateStatus(sc.update_status);
+        }
+      } catch {
+        // Silent background check: ignore transient errors
+      }
+    })();
+  }, [connected]);
+
+  const handleCheckUpdate = useCallback(
+    async (force = true) => {
+      setCheckingUpdate(true);
+      const res = await callTool<{ update_status?: UpdateStatus }>('app_check_update', { force });
+      setCheckingUpdate(false);
+      const next = res?.update_status;
+      if (!next) return;
+      setUpdateStatus(next);
+      if (!next.ok) {
+        showToast(next.error || '检查更新失败');
+      } else if (next.update_available && next.latest_version) {
+        showToast(`发现新版本 v${next.latest_version}`);
+      } else {
+        showToast(next.message || `当前已是最新版本 v${next.current_version}`);
+      }
+    },
+    [callTool, showToast],
+  );
+
+  const handleApplyUpdate = useCallback(async () => {
+    setApplyingUpdate(true);
+    setUpdateResult(null);
+    const res = await callTool<ApplyUpdateResult>('app_apply_update', {});
+    setApplyingUpdate(false);
+    if (!res) return;
+    setUpdateResult(res);
+    if (res.update_status) {
+      setUpdateStatus(res.update_status);
+    }
+    if (res.ok) {
+      showToast(res.restart_required ? `已更新至 v${res.new_version}，请重启 MCP 服务` : `已更新至 v${res.new_version}，重开面板即可生效`);
+    } else {
+      showToast(res.error || '更新失败');
+    }
+  }, [callTool, showToast]);
 
   const handleOpenLink = useCallback(
     async (url?: string) => {
@@ -925,8 +995,23 @@ export function AppView() {
               type="button"
               className={`tab-btn ${activeTab === 'settings' ? 'active' : ''}`}
               onClick={() => setActiveTab('settings')}
+              title={
+                updateStatus?.update_available && updateStatus.latest_version
+                  ? `发现新版本 v${updateStatus.latest_version}`
+                  : undefined
+              }
             >
               设置
+              {updateStatus?.update_available && (
+                <span
+                  className="tab-badge-dot"
+                  aria-label={
+                    updateStatus.latest_version
+                      ? `发现新版本 v${updateStatus.latest_version}`
+                      : '有可用更新'
+                  }
+                />
+              )}
             </button>
           </div>
 
@@ -1128,11 +1213,18 @@ export function AppView() {
           profile={profile}
           loading={loadingProfile}
           saving={savingProfile}
+          updateStatus={updateStatus}
+          checkingUpdate={checkingUpdate}
+          applyingUpdate={applyingUpdate}
+          updateResult={updateResult}
           onChangeProfile={setProfile}
           onSaveProfile={handleSaveProfile}
           onRefreshZotero={handleRefreshZotero}
           onResetState={handleResetState}
           onSyncAutomation={handleSyncAutomation}
+          onCheckUpdate={handleCheckUpdate}
+          onApplyUpdate={handleApplyUpdate}
+          onOpenLink={handleOpenLink}
           onCopyText={copyTextReliably}
           onShowToast={showToast}
         />

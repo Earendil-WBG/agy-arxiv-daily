@@ -10,7 +10,7 @@ This file provides guidance for AI coding agents working in the `agy-arxiv-daily
 agy-arxiv-daily/
 ├── .github/workflows/
 │   └── release.yml                    # Tag-triggered GitHub Release build & publish workflow (v*)
-├── plugin.json                        # Antigravity plugin manifest (arxiv-daily, v0.1.0)
+├── plugin.json                        # Antigravity plugin manifest (arxiv-daily)
 ├── mcp_config.json                    # Stdio MCP server "reader" (exposed as arxiv-daily_reader)
 ├── bin/arxiv-daily-server             # Launcher preferring server/.venv/bin/python, fallback uv run
 ├── assets/logo.svg                    # Plugin icon
@@ -28,6 +28,7 @@ agy-arxiv-daily/
 │   ├── storage.py                     # Persistent Storage (config, publications, current_research, state, digests)
 │   ├── arxiv_fetcher.py               # arXiv RSS/Atom fetching, update gate, lexical pre-scoring, Tier 3 feeds
 │   ├── zotero_reader.py               # Read-only Zotero SQLite reader (Linux/macOS/WSL) + Web API fallback
+│   ├── updater.py                     # GitHub Releases update checker (12h cache) & SHA-256 verified self-updater
 │   ├── tests/test_core.py             # Backend unit tests (unittest / pytest)
 │   ├── pyproject.toml
 │   └── uv.lock
@@ -89,6 +90,8 @@ agy-arxiv-daily/
   - `app_copy_to_clipboard`
   - `app_reset_state`
   - `app_sync_automation`
+  - `app_check_update`
+  - `app_apply_update`
 - **Model Tools** (used by interactive chat agents and scheduled automation):
   - `check_arxiv_updates`
   - `fetch_daily_candidates`
@@ -123,3 +126,7 @@ Any change to digest, paper, attribution, or profile fields must be kept synchro
   1. Run `cd server && uv run pytest -v` (or `cd server && .venv/bin/python -m unittest discover -s tests -v` when dev dependencies are not installed; add unit tests in `server/tests/test_core.py` for backend changes).
   2. Run `cd ui && npx tsc --noEmit` (and `cd ui && npm run build` whenever `ui/` changes).
   3. Run `git status` to verify no personal data or stray build artifacts are staged or untracked.
+- **Release & Changelog Checklist** (before pushing any `v*` release tag):
+  1. Keep the release version synchronized across `plugin.json`, `server/pyproject.toml`, and `ui/package.json` (enforced by `scripts/package-release.sh`).
+  2. Update `README.md` and `README-en.md` for any user-facing features, settings, or installation changes.
+  3. Review and enrich the GitHub Release Notes (`body`), because the plugin's built-in updater displays them directly to users when a new version is available.

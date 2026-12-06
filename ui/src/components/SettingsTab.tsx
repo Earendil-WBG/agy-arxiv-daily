@@ -8,17 +8,30 @@ import {
   sanitizeConfigForExport,
   type DisciplinePreset,
 } from '../presets';
-import type { ProfileConfig, ProfilePayload, PublicationItem } from '../types';
+import type {
+  ApplyUpdateResult,
+  ProfileConfig,
+  ProfilePayload,
+  PublicationItem,
+  UpdateStatus,
+} from '../types';
 
 interface SettingsTabProps {
   profile: ProfilePayload | null;
   loading: boolean;
   saving: boolean;
+  updateStatus: UpdateStatus | null;
+  checkingUpdate: boolean;
+  applyingUpdate: boolean;
+  updateResult: ApplyUpdateResult | null;
   onChangeProfile: React.Dispatch<React.SetStateAction<ProfilePayload | null>>;
   onSaveProfile: (next: ProfilePayload) => Promise<void>;
   onRefreshZotero: (draftZotero: ProfileConfig['zotero']) => Promise<void>;
   onResetState: (opts: { clear_seen_ids: boolean; clear_last_announcement: boolean }) => Promise<void>;
   onSyncAutomation: (autoCfg: ProfileConfig['automation'], digestModel: string) => Promise<void>;
+  onCheckUpdate: (force?: boolean) => Promise<void>;
+  onApplyUpdate: () => Promise<void>;
+  onOpenLink: (url?: string) => Promise<void>;
   onCopyText: (text: string) => Promise<boolean>;
   onShowToast: (msg: string) => void;
 }
@@ -43,11 +56,18 @@ export function SettingsTab({
   profile,
   loading,
   saving,
+  updateStatus,
+  checkingUpdate,
+  applyingUpdate,
+  updateResult,
   onChangeProfile,
   onSaveProfile,
   onRefreshZotero,
   onResetState,
   onSyncAutomation,
+  onCheckUpdate,
+  onApplyUpdate,
+  onOpenLink,
   onCopyText,
   onShowToast,
 }: SettingsTabProps) {
@@ -80,6 +100,7 @@ export function SettingsTab({
   }
 
   const { config, state, automation_status, zotero_preview, data_dir } = profile;
+  const effUpdateStatus = updateStatus ?? profile.update_status ?? null;
   const arxivCfg = config.arxiv;
   const outputCfg = config.output;
   const zoteroCfg = config.zotero;
@@ -1260,6 +1281,132 @@ export function SettingsTab({
             </div>
           </div>
         </div>
+      </section>
+
+      {/* Section 6: Plugin Version & Updates */}
+      <section className="panel-card">
+        <div className="panel-header">
+          <div>
+            <div className="panel-title">6. 版本与更新</div>
+            <div className="panel-sub">
+              每 12 小时自动静默检查 GitHub Releases，也可随时手动检查新版本
+            </div>
+          </div>
+          <button
+            type="button"
+            className="btn"
+            disabled={checkingUpdate || applyingUpdate}
+            onClick={() => void onCheckUpdate(true)}
+          >
+            {checkingUpdate ? '检查中...' : '检查更新'}
+          </button>
+        </div>
+
+        <div className="meta-grid">
+          <div className="meta-item">
+            <span className="meta-label">当前版本</span>
+            <span className="meta-value">
+              {effUpdateStatus?.current_version ? `v${effUpdateStatus.current_version}` : '未知'}
+            </span>
+          </div>
+          <div className="meta-item">
+            <span className="meta-label">安装方式</span>
+            <span className="meta-value">
+              {effUpdateStatus?.install_mode === 'git' ? 'Git 源码安装（开发模式）' : '预打包发行版'}
+            </span>
+          </div>
+          <div className="meta-item">
+            <span className="meta-label">最新版本</span>
+            <span className="meta-value">
+              {effUpdateStatus?.latest_version
+                ? `v${effUpdateStatus.latest_version}`
+                : effUpdateStatus?.message || '暂未检查'}
+            </span>
+          </div>
+          <div className="meta-item">
+            <span className="meta-label">最近检查时间</span>
+            <span className="meta-value">
+              {effUpdateStatus?.checked_at
+                ? new Date(effUpdateStatus.checked_at).toLocaleString()
+                : '尚未检查'}
+            </span>
+          </div>
+        </div>
+
+        {effUpdateStatus?.error && (
+          <div className="card-note" style={{ color: 'var(--danger)' }}>
+            {effUpdateStatus.error}
+          </div>
+        )}
+
+        {effUpdateStatus?.update_available && effUpdateStatus.latest_version && (
+          <div className="update-banner">
+            <div className="update-banner-head">
+              <div>
+                <strong>发现新版本 v{effUpdateStatus.latest_version}</strong>
+                {effUpdateStatus.published_at && (
+                  <span className="field-hint" style={{ marginLeft: 8 }}>
+                    发布于 {new Date(effUpdateStatus.published_at).toLocaleDateString()}
+                  </span>
+                )}
+              </div>
+              {effUpdateStatus.release_url && (
+                <button
+                  type="button"
+                  className="btn btn-ghost"
+                  onClick={() => void onOpenLink(effUpdateStatus.release_url || undefined)}
+                >
+                  查看发布说明 ↗
+                </button>
+              )}
+            </div>
+
+            {effUpdateStatus.release_notes && (
+              <pre className="update-notes-box">{effUpdateStatus.release_notes}</pre>
+            )}
+
+            <div className="action-group" style={{ marginTop: 8 }}>
+              {effUpdateStatus.can_self_update ? (
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  disabled={applyingUpdate || checkingUpdate}
+                  onClick={() => void onApplyUpdate()}
+                >
+                  {applyingUpdate
+                    ? '正在下载并校验更新...'
+                    : `立即更新到 v${effUpdateStatus.latest_version}`}
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  onClick={async () => {
+                    const cmd =
+                      effUpdateStatus.manual_update_cmd ||
+                      'git pull && ./scripts/install.sh';
+                    const ok = await onCopyText(cmd);
+                    onShowToast(ok ? '已复制源码更新命令' : '请从弹窗复制命令');
+                  }}
+                >
+                  复制源码更新命令
+                </button>
+              )}
+            </div>
+
+            <div className="card-note" style={{ marginTop: 6 }}>
+              {effUpdateStatus.can_self_update
+                ? '个人研究画像、Zotero 配置与历史日报保存在独立数据目录，更新程序文件不会影响任何个人数据。'
+                : '当前为 Git 源码安装，已禁止压缩包覆盖以防丢失本地修改；请在仓库目录执行 git pull && ./scripts/install.sh 更新。'}
+            </div>
+          </div>
+        )}
+
+        {updateResult && (
+          <div className={updateResult.ok ? 'update-success-banner' : 'update-error-banner'}>
+            {updateResult.message || updateResult.error}
+          </div>
+        )}
       </section>
 
       {importModalOpen && (
