@@ -24,6 +24,22 @@
 
 ## 快速安装
 
+### 方式一：预打包一键安装（推荐，无需 Node.js）
+
+前置依赖：[`uv`](https://docs.astral.sh/uv/)（Python 3.11+ 由 `uv` 自动管理；不需要安装 Node.js）。
+
+```bash
+# 下载最新预打包版本并安装到 ~/.gemini/config/plugins/arxiv-daily
+curl -fsSL https://raw.githubusercontent.com/Earendil-WBG/agy-arxiv-daily/main/scripts/install-release.sh | bash
+
+# 可选：同时安装每日 16:00（4:00 PM）定时自动化模板
+curl -fsSL https://raw.githubusercontent.com/Earendil-WBG/agy-arxiv-daily/main/scripts/install-release.sh | bash -s -- --with-automation
+```
+
+也可以直接从 [GitHub Releases](https://github.com/Earendil-WBG/agy-arxiv-daily/releases) 手动下载 `arxiv-daily-*.tar.gz`，解压到 `~/.gemini/config/plugins/arxiv-daily` 后运行 `./scripts/install.sh`（预打包版本会自动跳过 Node.js 构建）。
+
+### 方式二：源码安装（适合二次开发）
+
 前置依赖：Python 3.11+、[`uv`](https://docs.astral.sh/uv/)、Node.js 18+。
 
 ```bash

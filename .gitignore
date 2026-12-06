@@ -8,6 +8,7 @@ server/.venv/
 # Frontend / Node
 ui/node_modules/
 ui/dist/
+dist-release/
 
 # Local user data & secrets
 *.sqlite

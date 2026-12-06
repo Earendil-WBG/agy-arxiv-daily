@@ -27,6 +27,22 @@ A personalized daily arXiv digest system built as a native **Antigravity Plugin 
 
 ## Quick Install
 
+### Option 1: Pre-built Release Install (Recommended, No Node.js Required)
+
+Prerequisites: [`uv`](https://docs.astral.sh/uv/) (Python 3.11+ is managed automatically by `uv`; Node.js is not required).
+
+```bash
+# Download the latest pre-built release and install to ~/.gemini/config/plugins/arxiv-daily
+curl -fsSL https://raw.githubusercontent.com/Earendil-WBG/agy-arxiv-daily/main/scripts/install-release.sh | bash
+
+# Optional: also install the daily 4:00 PM scheduled automation template
+curl -fsSL https://raw.githubusercontent.com/Earendil-WBG/agy-arxiv-daily/main/scripts/install-release.sh | bash -s -- --with-automation
+```
+
+You can also manually download `arxiv-daily-*.tar.gz` from [GitHub Releases](https://github.com/Earendil-WBG/agy-arxiv-daily/releases), extract it, and run `./scripts/install.sh` (prebuilt bundles automatically skip the Node.js UI build).
+
+### Option 2: Install from Source (For Development)
+
 Prerequisites: Python 3.11+, [`uv`](https://docs.astral.sh/uv/), and Node.js 18+.
 
 ```bash

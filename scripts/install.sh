@@ -5,18 +5,32 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 PLUGIN_LINK="${HOME}/.gemini/config/plugins/arxiv-daily"
 SIDECAR_DIR="${HOME}/.gemini/config/sidecars/arxiv-daily-digest"
 INSTALL_AUTOMATION=false
+SKIP_UI=false
 
 for arg in "$@"; do
   case "$arg" in
     --with-automation) INSTALL_AUTOMATION=true ;;
-    *) echo "Usage: $0 [--with-automation]" >&2; exit 1 ;;
+    --skip-ui) SKIP_UI=true ;;
+    *) echo "Usage: $0 [--with-automation] [--skip-ui]" >&2; exit 1 ;;
   esac
 done
 
-"${ROOT_DIR}/scripts/build.sh"
+BUILD_ARGS=()
+if [[ "${SKIP_UI}" == "true" ]]; then
+  BUILD_ARGS+=(--skip-ui)
+fi
+"${ROOT_DIR}/scripts/build.sh" "${BUILD_ARGS[@]}"
 
 mkdir -p "$(dirname "${PLUGIN_LINK}")"
-if [[ -L "${PLUGIN_LINK}" || ! -e "${PLUGIN_LINK}" ]]; then
+CANON_ROOT="$(cd "${ROOT_DIR}" && pwd -P)"
+if [[ -d "${PLUGIN_LINK}" && ! -L "${PLUGIN_LINK}" ]]; then
+  CANON_TARGET="$(cd "${PLUGIN_LINK}" && pwd -P)"
+  if [[ "${CANON_ROOT}" == "${CANON_TARGET}" ]]; then
+    echo "==> Plugin is already installed in place at ${PLUGIN_LINK}"
+  else
+    echo "Warning: ${PLUGIN_LINK} exists and is not a symlink; leaving it untouched." >&2
+  fi
+elif [[ -L "${PLUGIN_LINK}" || ! -e "${PLUGIN_LINK}" ]]; then
   ln -sfn "${ROOT_DIR}" "${PLUGIN_LINK}"
   echo "==> Linked plugin: ${PLUGIN_LINK} -> ${ROOT_DIR}"
 else

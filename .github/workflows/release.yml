@@ -1,0 +1,69 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up uv & Python 3.11
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+          python-version: '3.11'
+
+      - name: Set up Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+          cache-dependency-path: 'ui/package-lock.json'
+
+      - name: Run backend unit tests
+        run: |
+          cd server
+          uv sync
+          uv run pytest -v
+
+      - name: Typecheck and build single-file UI
+        run: |
+          cd ui
+          npm ci
+          npx tsc --noEmit
+          npm run build
+
+      - name: Package release artifacts
+        run: |
+          ./scripts/package-release.sh "${GITHUB_REF_NAME}"
+
+      - name: Smoke-test prebuilt bundle without Node.js
+        run: |
+          rm -rf /tmp/arxiv-daily-smoke
+          mkdir -p /tmp/arxiv-daily-smoke
+          tar -xzf dist-release/arxiv-daily.tar.gz -C /tmp/arxiv-daily-smoke
+          test -f /tmp/arxiv-daily-smoke/arxiv-daily/ui/dist/index.html
+          test ! -e /tmp/arxiv-daily-smoke/arxiv-daily/ui/package.json
+          UV_BIN_DIR="$(dirname "$(command -v uv)")"
+          PATH="/usr/local/bin:/usr/bin:/bin:${UV_BIN_DIR}" /tmp/arxiv-daily-smoke/arxiv-daily/scripts/build.sh
+          /tmp/arxiv-daily-smoke/arxiv-daily/server/.venv/bin/python -c "import mcp, httpx; print('Smoke test OK')"
+
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "${GITHUB_REF_NAME}" \
+            "dist-release/arxiv-daily-${GITHUB_REF_NAME}.tar.gz" \
+            "dist-release/arxiv-daily.tar.gz" \
+            "dist-release/arxiv-daily-${GITHUB_REF_NAME}.zip" \
+            "dist-release/SHA256SUMS.txt" \
+            --title "arXiv Daily ${GITHUB_REF_NAME}" \
+            --generate-notes

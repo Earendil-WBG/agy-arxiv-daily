@@ -8,13 +8,17 @@ This file provides guidance for AI coding agents working in the `agy-arxiv-daily
 
 ```text
 agy-arxiv-daily/
+├── .github/workflows/
+│   └── release.yml                    # Tag-triggered GitHub Release build & publish workflow (v*)
 ├── plugin.json                        # Antigravity plugin manifest (arxiv-daily, v0.1.0)
 ├── mcp_config.json                    # Stdio MCP server "reader" (exposed as arxiv-daily_reader)
 ├── bin/arxiv-daily-server             # Launcher preferring server/.venv/bin/python, fallback uv run
 ├── assets/logo.svg                    # Plugin icon
 ├── scripts/
-│   ├── build.sh                       # uv sync --no-dev + npm install && npm run build
-│   └── install.sh                     # Symlinks plugin to ~/.gemini/config/plugins/arxiv-daily [--with-automation]
+│   ├── build.sh                       # uv sync --no-dev + npm install && npm run build (or --skip-ui)
+│   ├── install.sh                     # Installs/symlinks plugin to ~/.gemini/config/plugins/arxiv-daily
+│   ├── package-release.sh             # Packages pre-built tar.gz/zip + SHA256SUMS for GitHub Releases
+│   └── install-release.sh             # One-command pre-built release installer (requires uv only)
 ├── examples/
 │   └── sidecar.template.json          # Scheduled 4:00 PM automation template & MCP access_grants
 ├── skills/arxiv-daily-digest/
