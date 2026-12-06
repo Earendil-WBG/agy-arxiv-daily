@@ -15,9 +15,18 @@ interface ManualDigestModalProps {
   open: boolean;
   dates: string[];
   latestAnnouncementDate: string;
+  canMessage: boolean;
+  serverCanCreateChat: boolean;
   onClose: () => void;
   onViewDate: (dateStr: string) => void;
-  onGenerateDate: (dateStr: string, isLatest: boolean) => void;
+  onGenerateDate: (dateStr: string, isLatest: boolean, customPrompt?: string) => void;
+}
+
+export function buildManualDigestPrompt(targetDateStr: string, isLatest: boolean): string {
+  const offset = getArxivUtcOffset(targetDateStr);
+  return isLatest
+    ? `请立即使用 arxiv-daily-digest 技能生成最新公告日（${targetDateStr} 8pm ${offset}，America/New_York）的 arXiv 每日摘要：调用 fetch_daily_candidates(force=true, target_date="${targetDateStr}") 获取候选论文与研究画像，保留返回的 date / announcement_date / announcement_at / announcement_timezone / announcement_utc_offset 元数据，通过 save_daily_digest(digest=..., mark_seen=true) 保存后调用 open_arxiv_daily(date="${targetDateStr}") 刷新面板。`
+    : `请使用 arxiv-daily-digest 技能为历史公告日 ${targetDateStr} 8pm (${offset}, America/New_York) 补录/生成 arXiv 日报：调用 fetch_daily_candidates(force=true, target_date="${targetDateStr}") 按美东时间对应投稿截止窗口抓取该日论文，严格保留返回的 date / announcement_date / announcement_at / announcement_timezone / announcement_utc_offset 元数据，通过 save_daily_digest(digest=..., mark_seen=false) 保存（不覆盖最新进度游标），最后调用 open_arxiv_daily(date="${targetDateStr}") 刷新面板。`;
 }
 
 const MIN_CALENDAR_MONTH = new TZDate(2015, 0, 1, 12, 0, 0, ARXIV_TIMEZONE);
@@ -26,6 +35,8 @@ export function ManualDigestModal({
   open,
   dates,
   latestAnnouncementDate,
+  canMessage,
+  serverCanCreateChat,
   onClose,
   onViewDate,
   onGenerateDate,
@@ -35,12 +46,27 @@ export function ManualDigestModal({
     isoDateToArxivTzDate(latestAnnouncementDate),
   );
 
+  const isSelectedLatest = selectedDateStr === latestAnnouncementDate;
+  const defaultPrompt = useMemo(
+    () => buildManualDigestPrompt(selectedDateStr, isSelectedLatest),
+    [selectedDateStr, isSelectedLatest],
+  );
+  const [promptDraft, setPromptDraft] = useState<string>(() =>
+    buildManualDigestPrompt(latestAnnouncementDate, true),
+  );
+
   useEffect(() => {
     if (open) {
       setSelectedDateStr(latestAnnouncementDate);
       setDisplayMonth(isoDateToArxivTzDate(latestAnnouncementDate));
     }
   }, [open, latestAnnouncementDate]);
+
+  useEffect(() => {
+    if (open) {
+      setPromptDraft(defaultPrompt);
+    }
+  }, [open, defaultPrompt]);
 
   const latestTzDate = useMemo(
     () => isoDateToArxivTzDate(latestAnnouncementDate),
@@ -62,11 +88,19 @@ export function ManualDigestModal({
   if (!open) return null;
 
   const isSelectedArchived = archivedSet.has(selectedDateStr);
-  const isSelectedLatest = selectedDateStr === latestAnnouncementDate;
   const isSelectedValid =
     isArxivAnnouncementIsoDate(selectedDateStr) && selectedDateStr <= latestAnnouncementDate;
   const selectedOffset = getArxivUtcOffset(selectedDateStr);
   const latestOffset = getArxivUtcOffset(latestAnnouncementDate);
+  const canStartNewChat = canMessage || serverCanCreateChat;
+  const isPromptModified = promptDraft !== defaultPrompt;
+  const primaryActionLabel = canStartNewChat
+    ? isSelectedArchived
+      ? '新对话重新生成'
+      : isSelectedLatest
+        ? '新对话生成最新日报'
+        : '新对话生成该日日报'
+    : '复制生成指令';
 
   return (
     <div className="modal-backdrop" onClick={onClose}>
@@ -171,6 +205,35 @@ export function ManualDigestModal({
           )}
         </div>
 
+        {!canMessage && (
+          <div className="calendar-prompt-box">
+            <div className="calendar-prompt-head">
+              <span>生成指令（可编辑）</span>
+              {isPromptModified && (
+                <button
+                  type="button"
+                  className="btn btn-ghost"
+                  style={{ padding: '2px 6px', fontSize: 11.5 }}
+                  onClick={() => setPromptDraft(defaultPrompt)}
+                >
+                  恢复默认
+                </button>
+              )}
+            </div>
+            <textarea
+              className="textarea-input calendar-prompt-textarea"
+              rows={4}
+              value={promptDraft}
+              onChange={(e) => setPromptDraft(e.target.value)}
+            />
+            <div className="calendar-prompt-hint">
+              {!serverCanCreateChat
+                ? '左侧全页视图受 Antigravity 限制无法直接新建对话；可微调上方指令后点击复制，新建对话粘贴即可运行（或在任意对话右侧边栏打开以一键新对话生成）。'
+                : '将使用上方指令在后台新建独立对话生成日报，生成进度可在左侧对话列表查看。'}
+            </div>
+          </div>
+        )}
+
         <div className="action-group" style={{ justifyContent: 'flex-end', marginTop: 12 }}>
           <button type="button" className="btn" onClick={onClose}>
             取消
@@ -190,17 +253,17 @@ export function ManualDigestModal({
           <button
             type="button"
             className="btn btn-primary"
-            disabled={!isSelectedValid}
+            disabled={!isSelectedValid || (!canMessage && !promptDraft.trim())}
             onClick={() => {
               onClose();
-              onGenerateDate(selectedDateStr, isSelectedLatest);
+              onGenerateDate(
+                selectedDateStr,
+                isSelectedLatest,
+                !canMessage ? promptDraft.trim() : undefined,
+              );
             }}
           >
-            {isSelectedArchived
-              ? '重新生成该日日报'
-              : isSelectedLatest
-                ? '生成最新日报'
-                : '生成该日日报'}
+            {primaryActionLabel}
           </button>
         </div>
       </div>

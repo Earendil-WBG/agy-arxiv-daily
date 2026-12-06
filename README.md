@@ -1,76 +1,108 @@
-# arXiv Daily — Antigravity MCP App & Scheduled Digest Plugin
+# arXiv Daily — Antigravity MCP App 与定时每日摘要插件
 
-**English** | [简体中文](./README-zh.md)
+**简体中文** | [English](./README-en.md)
 
-A personalized daily arXiv digest system built as a native **Antigravity Plugin + MCP App + Scheduled Automation** — running entirely on your local machine and using your Antigravity / Google AI subscription with no external LLM API key required.
+一个基于原生 **Antigravity Plugin + MCP App + 定时自动化（Scheduled Automation）** 构建的个性化每日 arXiv 摘要系统——完全运行在你的本地机器上，直接使用你的 Antigravity / Google AI 订阅，无需额外配置外部 LLM API Key。
 
-## Highlights
+## 核心特性
 
-- **Weighted 3-Source Research Profile**
-  - **Zotero Library**: Auto-detects and safely read-only copies `zotero.sqlite` on Linux, macOS, Windows, or **WSL → Windows** (never locks Zotero), with optional **Zotero Web API** fallback and include/exclude collection filters.
-  - **Past Publications**: Structured anchor list of your published papers.
-  - **Current Research**: Freely editable Markdown profile for ongoing projects, target models/methods, and negative filters.
-- **3-Tier Daily Curation + Executive Briefing**
-  - Top-level **executive briefing** (configurable length, default 200–400 words).
-  - **Tier 1 (Core)**: Configurable primary arXiv categories (default `cond-mat.str-el`, with one-click presets for AI/ML, Quantum, HEP/Astro, Math, Bio/Chem) ranked by weighted relevance.
-  - **Tier 2 (Cross-Section)**: Secondary categories with high potential connection.
-  - **Tier 3 (Cross-Field Landmark)**: High-signal papers outside your field (via HuggingFace Daily Papers & alphaXiv trending feeds) filtered by a strict "Attention Is All You Need" standard.
-- **Native Antigravity MCP App UI (4 Tabs: Digest / Bookmarks / Profile / Settings)**
-  - Opens in both the **left sidebar** (full-page reader & historical archive) and the **conversation right side pane** (side-by-side reader with one-click **"Ask in Current Chat"** / **"Ask in New Chat"**).
-  - Dedicated **Settings (设置)** tab for discipline presets, arXiv categories, paper counts & Q&A prompts, Zotero connection, scheduled automation time/timezone, state cache reset, and sanitized JSON config import/export.
-  - Expandable per-paper attribution bars (Zotero Library / Past Publications / Current Research), bookmarks, relevance feedback, and reliable OS clipboard copy fallback (including WSL → Windows UTF-8 clipboard).
-- **Smart Daily Update Gate**
-  - Scheduled runs check arXiv RSS first and exit cleanly on weekends, holidays, or already-processed announcement batches.
+- **加权三源研究画像**
+  - **Zotero 文献库**：自动检测并安全只读复制 `zotero.sqlite`，支持 Linux、macOS、Windows 以及 **WSL → Windows**（绝不锁定 Zotero），并支持可选的 **Zotero Web API** 回退及按集合包含/排除过滤。
+  - **既往发表**：结构化的个人已发表论文锚点列表。
+  - **当前研究**：可自由编辑的 Markdown 研究画像，记录在研项目、目标模型/方法以及负向过滤条件。
+- **三级每日精选 + 导读简报**
+  - 顶部 **导读简报（Executive Briefing）**（长度可配置，默认 200–400 字）。
+  - **Tier 1（核心）**：可配置的主要 arXiv 分类（默认 `cond-mat.str-el`，内置 AI/ML、Quantum、HEP/Astro、Math、Bio/Chem 一键预设），按加权相关性排序。
+  - **Tier 2（跨区相关）**：具有高潜在关联性的次要分类论文。
+  - **Tier 3（跨界重磅）**：通过 HuggingFace Daily Papers 与 alphaXiv 热门趋势源获取本领域之外的高信号论文，以严格的 "Attention Is All You Need" 标准筛选。
+- **原生 Antigravity MCP App 界面（4 个标签页：日报 / 收藏 / 研究画像 / 设置）**
+  - 同时支持在**左侧边栏**（全页阅读器与历史归档）和**对话右侧边栏**（并排阅读，一键点击**「直接提问」** / **「新对话提问」**）中打开。
+  - 独立的**「设置」**标签页，涵盖学科预设、arXiv 分类、论文数量与 Q&A 提示词、Zotero 连接、定时自动化时间与时区、状态缓存重置，以及脱敏后的 JSON 配置导入/导出。
+  - 可展开的单篇论文推荐归因条（Zotero 文献库 / 既往发表 / 当前研究）、收藏、相关性反馈，以及可靠的系统剪贴板复制回退（含 WSL → Windows UTF-8 剪贴板支持）。
+- **智能每日更新闸门**
+  - 定时任务会先检查 arXiv RSS，在周末、节假日或已处理过的公告批次时干净退出，避免重复运行。
 
-## Quick Install
+## 快速安装
 
-Prerequisites: Python 3.11+, [`uv`](https://docs.astral.sh/uv/), and Node.js 18+.
+前置依赖：Python 3.11+、[`uv`](https://docs.astral.sh/uv/)、Node.js 18+。
 
 ```bash
 git clone https://github.com/Earendil-WBG/agy-arxiv-daily.git ~/Projects/agy-arxiv-daily
 cd ~/Projects/agy-arxiv-daily
 
-# Build backend + single-file UI and symlink into ~/.gemini/config/plugins/arxiv-daily
+# 构建后端与单文件前端 UI，并软链接至 ~/.gemini/config/plugins/arxiv-daily
 ./scripts/install.sh
 
-# Optional: also install the daily 4:00 PM scheduled automation template
+# 可选：同时安装每日 16:00（4:00 PM）定时自动化模板
 ./scripts/install.sh --with-automation
 ```
 
-Then in Antigravity:
-1. Open **arXiv Daily** from the left sidebar or a conversation's side pane `+` menu.
-2. Open the **设置 (Settings)** tab to pick your discipline preset / arXiv categories, verify your Zotero connection, and optionally configure your daily schedule.
-3. Open the **研究画像 (Research Profile)** tab to adjust source weights, add your past publications, and customize your current research focus.
-4. If you installed or synced the scheduled automation, enable **Daily arXiv Research Digest** in Antigravity's **Automations** dashboard.
+安装完成后，在 Antigravity 中：
+1. 从左侧边栏或对话右侧边栏的 `+` 菜单打开 **arXiv Daily**。
+2. 打开 **设置** 标签页，选择你的学科预设 / arXiv 分类、验证 Zotero 连接，并按需配置每日定时计划。
+3. 打开 **研究画像** 标签页，调整各数据源权重、添加你的既往发表，并自定义当前研究重心。
+4. 如果已安装或同步了定时自动化任务，请在 Antigravity 的 **Automations** 面板中启用 **Daily arXiv Research Digest**。
 
-## Project Layout
+## 使用方式
+
+由于本插件**不依赖任何外部 LLM API Key**，所有需要大模型推理的操作（日报筛选、中文摘要撰写、三源归因、单篇论文深度问答）均通过 Antigravity 的 **Agent 会话**完成——因此大部分核心触发操作需要依托当前对话或**新建一个会话**来运行。
+
+### 1. 纯界面操作 vs. 需要会话运行的操作
+
+- **纯界面本地操作（无需会话）**：
+  - 阅读已生成的今日 / 历史日报，按 Tier 分层或关键词筛选；
+  - 收藏论文（`★`）及提交相关性反馈（`👍` / `👎`）；
+  - 编辑并保存「研究画像」和「设置」、刷新 Zotero 预览、导入导出脱敏 JSON 配置。
+- **需要 Agent 会话的操作**：
+  - 点击右上角**「手动生成」**或空状态页的**「立即生成第一期日报」**（含历史公告日补录）；
+  - 点击论文卡片上的**「直接提问」** / **「新对话提问」** / **「复制提问」**进行深度追问；
+  - 通过自然语言让 Agent 整理并录入既往发表论文等。
+
+### 2. 两种打开入口的行为差异
+
+- **从左侧边栏打开（独立全页视图 / Global View）**：
+  该视图没有绑定具体对话（Antigravity 在全页视图下不提供向当前对话发消息的 `message` 能力）：
+  - 在「手动生成」弹窗中提供**可编辑的生成指令**与**「复制生成指令」**按钮（若服务端具备本地会话接口，则自动升级为**「新对话生成」**）；点击复制后，新建一个对话粘贴（`Ctrl+V`）即可运行；
+  - 论文提问按钮同样会在自动建新对话不可用时复制到剪贴板。
+- **从对话右侧边栏 `+` 菜单打开（侧边栏视图 / Aux Pane）**：
+  该视图直接绑定了当前所处的对话：
+  - 在「手动生成」弹窗中点击**「新对话生成最新日报 / 该日日报 / 重新生成」**，会开启一个独立新对话执行生成，避免打断当前对话上下文；
+  - 论文卡片支持**「直接提问」**（发送到当前对话）和**「新对话提问」**（另起独立对话）。
+  - *注：如果在尚未发送过任何消息的空白新对话页面中打开右侧边栏，因会话尚未正式建立，行为会与左侧边栏一致（提供可编辑指令与复制到剪贴板，或自动新建后台对话）。*
+
+### 3. 推荐日常用法
+
+- **定时自动化生成（最省心）**：在「设置」标签页同步计划任务并在 Antigravity 的 **Automations** 面板中启用 **Daily arXiv Research Digest**。系统会按设定时间自动在后台会话中完成抓取、筛选与归档，平时直接点开左侧边栏即可阅读，无需每天手动新建会话。
+- **在对话中直接触发**：你也可以随时新建一个对话，直接使用插件自带的预设提示词或自然语言触发（例如：`"立即检查 arXiv 更新并生成今日个性化摘要"`、`"把我的既往发表论文录入到研究画像中"`）。
+
+## 项目结构
 
 ```text
 agy-arxiv-daily/
-├── plugin.json                      # Antigravity plugin manifest
-├── mcp_config.json                  # MCP server config (${PLUGIN_ROOT}, ${PLUGIN_DATA})
-├── bin/arxiv-daily-server           # Launcher (uses server/.venv or uv run)
-├── assets/logo.svg                  # Plugin icon
-├── skills/arxiv-daily-digest/       # Agent workflow & deep Q&A skill
-├── examples/sidecar.template.json   # Scheduled automation template
-├── scripts/                         # build.sh & install.sh
-├── server/                          # Python MCP server, Zotero reader, arXiv fetcher, tests
+├── plugin.json                      # Antigravity 插件清单
+├── mcp_config.json                  # MCP 服务器配置（${PLUGIN_ROOT}、${PLUGIN_DATA}）
+├── bin/arxiv-daily-server           # 启动脚本（优先使用 server/.venv，回退 uv run）
+├── assets/logo.svg                  # 插件图标
+├── skills/arxiv-daily-digest/       # Agent 工作流与论文深度问答技能
+├── examples/sidecar.template.json   # 定时自动化模板
+├── scripts/                         # build.sh 与 install.sh 构建安装脚本
+├── server/                          # Python MCP 服务器、Zotero 读取器、arXiv 抓取与单元测试
 └── ui/                              # React + TypeScript + @modelcontextprotocol/ext-apps
 ```
 
-## Development Workflow
+## 开发流程
 
-- **Frontend changes (`ui/src/`)**: Run `cd ui && npm run build`, then reopen the **arXiv Daily** panel (no MCP server restart needed).
-- **Backend changes (`server/`)**: Restart the `arxiv-daily_reader` server in Antigravity's **MCP Servers** settings.
-- **Run unit tests**:
+- **前端修改（`ui/src/`）**：运行 `cd ui && npm run build`，然后重新打开 **arXiv Daily** 面板即可（无需重启 MCP 服务器）。
+- **后端修改（`server/`）**：在 Antigravity 的 **MCP Servers** 设置中重启 `arxiv-daily_reader` 服务器。
+- **运行单元测试**：
   ```bash
   cd server && uv run pytest
   ```
 
-## Data Privacy
+## 数据隐私
 
-All personal data (Zotero config, past publications, `current_research.md`, and archived `digests/*.json`) is stored outside this repository in Antigravity's per-plugin data directory (`${PLUGIN_DATA}`). Never commit personal profiles or `.sqlite` files.
+所有个人数据（Zotero 配置、过往发表、`current_research.md` 以及归档的 `digests/*.json`）均保存在本仓库之外的 Antigravity 插件专属数据目录（`${PLUGIN_DATA}`）中。切勿提交个人画像或 `.sqlite` 文件。
 
-## License
+## 开源协议
 
 MIT

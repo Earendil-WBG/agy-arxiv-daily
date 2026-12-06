@@ -4,7 +4,7 @@ import {
   applyDocumentTheme,
   applyHostStyleVariables,
 } from '@modelcontextprotocol/ext-apps';
-import { ManualDigestModal } from './components/ManualDigestModal';
+import { buildManualDigestPrompt, ManualDigestModal } from './components/ManualDigestModal';
 import { ProfileTab } from './components/ProfileTab';
 import { SettingsTab } from './components/SettingsTab';
 import {
@@ -381,21 +381,23 @@ export function AppView() {
   );
 
   const handleRunManualDigest = useCallback(
-    async (targetDateStr: string, isLatest: boolean) => {
+    async (targetDateStr: string, isLatest: boolean, customPrompt?: string) => {
       const offset = getArxivUtcOffset(targetDateStr);
-      const prompt = isLatest
-        ? `请立即使用 arxiv-daily-digest 技能生成最新公告日（${targetDateStr} 8pm ${offset}，America/New_York）的 arXiv 每日摘要：调用 fetch_daily_candidates(force=true, target_date="${targetDateStr}") 获取候选论文与研究画像，保留返回的 date / announcement_date / announcement_at / announcement_timezone / announcement_utc_offset 元数据，通过 save_daily_digest(digest=..., mark_seen=true) 保存后调用 open_arxiv_daily(date="${targetDateStr}") 刷新面板。`
-        : `请使用 arxiv-daily-digest 技能为历史公告日 ${targetDateStr} 8pm (${offset}, America/New_York) 补录/生成 arXiv 日报：调用 fetch_daily_candidates(force=true, target_date="${targetDateStr}") 按美东时间对应投稿截止窗口抓取该日论文，严格保留返回的 date / announcement_date / announcement_at / announcement_timezone / announcement_utc_offset 元数据，通过 save_daily_digest(digest=..., mark_seen=false) 保存（不覆盖最新进度游标），最后调用 open_arxiv_daily(date="${targetDateStr}") 刷新面板。`;
+      const prompt = customPrompt?.trim() || buildManualDigestPrompt(targetDateStr, isLatest);
       const model = activeConfig?.models?.digest_model ?? '';
       const app = appRef.current;
 
       if (app && canMessage) {
         try {
-          await app.sendMessage({
+          const payload: Record<string, unknown> = {
             role: 'user',
             content: [{ type: 'text', text: prompt }],
-          });
-          showToast(`已请求 Agent 生成 ${targetDateStr} (${offset}) 日报`);
+            _meta: {
+              'com.google.antigravity/message': { target: 'new' },
+            },
+          };
+          await app.sendMessage(payload as Parameters<App['sendMessage']>[0]);
+          showToast(`已在新对话中发起 ${targetDateStr} (${offset}) 日报生成`);
           return;
         } catch {
           // fallback
@@ -1140,13 +1142,15 @@ export function AppView() {
         open={manualModalOpen}
         dates={dates}
         latestAnnouncementDate={latestAnnouncementDate}
+        canMessage={canMessage}
+        serverCanCreateChat={serverCanCreateChat}
         onClose={() => setManualModalOpen(false)}
         onViewDate={(dateStr) => {
           setActiveTab('digest');
           void loadDigestDate(dateStr);
         }}
-        onGenerateDate={(dateStr, isLatest) => {
-          void handleRunManualDigest(dateStr, isLatest);
+        onGenerateDate={(dateStr, isLatest, customPrompt) => {
+          void handleRunManualDigest(dateStr, isLatest, customPrompt);
         }}
       />
 
